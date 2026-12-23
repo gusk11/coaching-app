@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createSupabaseAdmin } from "@/lib/supabase-server";
 import { getRequestAuth, FORBIDDEN } from "@/lib/route-auth";
+import { clientIp, hitRateLimit, RATE_LIMIT_MESSAGE } from "@/lib/rate-limit";
 
 export async function GET(req: NextRequest) {
   const { isCoach } = await getRequestAuth(req);
@@ -23,6 +24,9 @@ export async function POST(req: NextRequest) {
   }
 
   const supabase = createSupabaseAdmin();
+  // Every request counts here, to limit spam.
+  const { limited } = await hitRateLimit(supabase, [`login-help:ip:${clientIp(req)}`]);
+  if (limited) return NextResponse.json({ error: RATE_LIMIT_MESSAGE }, { status: 429 });
   const { error } = await supabase.from("login_help_requests").insert({
     id: `lhr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     entered_name: enteredName.trim(),

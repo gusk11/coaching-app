@@ -6,8 +6,11 @@ import {
   normalizeSupplementPlan,
 } from "@/lib/planImport";
 import { createSupabaseAdmin } from "@/lib/supabase-server";
+import { getRequestAuth, FORBIDDEN } from "@/lib/route-auth";
 
 export async function POST(request: NextRequest) {
+  if (!(await getRequestAuth(request)).isCoach) return FORBIDDEN();
+
   let body: unknown;
   try {
     body = await request.json();

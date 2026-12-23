@@ -8,14 +8,24 @@ import {
   LayoutDashboard, Dumbbell,
   ClipboardCheck, Users, Database, LogOut, ChevronRight, ChevronLeft,
   Salad, User, Video, Wrench, KeyRound, Settings, CalendarRange,
-  PanelLeftClose, PanelLeftOpen,
+  PanelLeftClose, PanelLeftOpen, Flame,
 } from "lucide-react";
 import { motion, AnimatePresence, MotionConfig } from "framer-motion";
 import { pageTransition } from "@/lib/motion";
 import { isCheckInDay, getCheckInWeekStart, todayISO } from "@/lib/utils";
 import { isToolIntroSeen, markToolIntroSeen } from "@/lib/toolIntros";
-import { MaintenanceEditor } from "@/components/coach/MaintenanceEditor";
-import { OnboardingCodeManager } from "@/components/coach/OnboardingCodeManager";
+import dynamic from "next/dynamic";
+import { LoadingScreen } from "@/components/ui/LoadingScreen";
+
+// Coach-only panels: loaded on demand so athletes don't download them.
+const MaintenanceEditor = dynamic(
+  () => import("@/components/coach/MaintenanceEditor").then((m) => m.MaintenanceEditor),
+  { loading: () => <LoadingScreen className="py-10" /> }
+);
+const OnboardingCodeManager = dynamic(
+  () => import("@/components/coach/OnboardingCodeManager").then((m) => m.OnboardingCodeManager),
+  { loading: () => <LoadingScreen className="py-10" /> }
+);
 
 type SystemView = "root" | "maintenance" | "onboarding";
 
@@ -31,6 +41,7 @@ const athleteNav: NavItem[] = [
   { label: "Dashboard", href: "/athlete/dashboard", icon: <LayoutDashboard size={20} />, toolIntroKey: "dashboard" },
   { label: "Check-ins", href: "/athlete/checkins", icon: <ClipboardCheck size={20} />, toolIntroKey: "checkins" },
   { label: "Trainingstracker", href: "/athlete/training", icon: <Dumbbell size={20} />, toolIntroKey: "trainingstracker" },
+  { label: "Kalorientracker", href: "/athlete/calorie-tracker", icon: <Flame size={20} /> },
   { label: "Pläne", href: "/athlete/plans", icon: <Salad size={20} />, toolIntroKey: "plaene" },
   { label: "Jahresplan", href: "/athlete/season", icon: <CalendarRange size={20} /> },
   { label: "Video-Feedbacks", href: "/athlete/video-feedbacks", icon: <Video size={20} />, toolIntroKey: "videoFeedbacks" },
@@ -272,7 +283,7 @@ export function AppShell({ children, role, title }: AppShellProps) {
         for (const key of seenInSupabase) next.delete(key);
         return next;
       });
-    });
+    }).catch(() => {}); // nav indicators only; the page itself reports load errors
   }, [role, pathname]);
 
   useEffect(() => {
@@ -298,16 +309,15 @@ export function AppShell({ children, role, title }: AppShellProps) {
     if (role !== "coach") return;
     loadLoginHelpRequests().then((requests) => {
       setOpenLoginHelpCount(requests.filter((r) => r.status === "open").length);
-    });
+    }).catch(() => {});
   }, [role, pathname]);
 
   async function handleLogout() {
     const auth = loadAuth();
     if (auth.athleteId) clearUserDrafts(auth.athleteId);
     clearAuth();
-    if (auth.role === "coach") {
-      await fetch("/api/coach-logout", { method: "POST" }).catch(() => {});
-    }
+    const logoutUrl = (auth.role ?? role) === "coach" ? "/api/coach-logout" : "/api/athlete-logout";
+    await fetch(logoutUrl, { method: "POST" }).catch(() => {});
     router.push("/login");
   }
 

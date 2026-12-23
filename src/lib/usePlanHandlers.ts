@@ -2,17 +2,17 @@
 import { Dispatch, SetStateAction } from "react";
 import { Athlete, MealPlan, SupplementPlan, TrainingPlan } from "@/types";
 import {
-  loadAthletes, saveSupplementPlanEntry, saveTrainingPlanEntry, toggleMealPlanActive,
+  getAthlete, saveSupplementPlanEntry, saveTrainingPlanEntry, toggleMealPlanActive,
   toggleSupplementPlanActive, toggleTrainingPlanActive, updateAthlete,
 } from "@/lib/store";
 import { showToast } from "@/components/ui/Toast";
 
 /** Save/delete/toggle handlers for GeneralPlansView, shared by the athlete page and the check-in view. */
 export function usePlanHandlers(athlete: Athlete | null, setAthlete: Dispatch<SetStateAction<Athlete | null>>) {
-  async function saveMealPlan(plan: MealPlan) {
-    const previous = athlete;
+  // Delete and meal save re-read the athlete first, so a stale page cannot overwrite other plans.
+  async function saveMealPlan(plan: MealPlan): Promise<boolean> {
     try {
-      const currentPlans = athlete!.mealPlans ?? [];
+      const currentPlans = (await getAthlete(athlete!.id)).mealPlans ?? [];
       const exists = currentPlans.some(p => p.id === plan.id);
       const newPlans = exists
         ? currentPlans.map(p => p.id === plan.id ? plan : p)
@@ -20,18 +20,19 @@ export function usePlanHandlers(athlete: Athlete | null, setAthlete: Dispatch<Se
       const updated = await updateAthlete(athlete!.id, { mealPlans: newPlans });
       setAthlete(updated.find((a) => a.id === athlete!.id)!);
       showToast("Ernährungsplan gespeichert.", "success");
+      return true;
     } catch {
-      setAthlete(previous);
       showToast("Fehler beim Speichern. Bitte erneut versuchen.", "error");
+      return false;
     }
   }
 
   async function deleteMealPlan(planId: string) {
     const previous = athlete;
-    const optimisticPlans = (athlete!.mealPlans ?? []).filter(p => p.id !== planId);
-    setAthlete((prev) => prev ? { ...prev, mealPlans: optimisticPlans } : prev);
+    setAthlete((prev) => prev ? { ...prev, mealPlans: (prev.mealPlans ?? []).filter(p => p.id !== planId) } : prev);
     try {
-      const updated = await updateAthlete(athlete!.id, { mealPlans: optimisticPlans });
+      const fresh = await getAthlete(athlete!.id);
+      const updated = await updateAthlete(athlete!.id, { mealPlans: (fresh.mealPlans ?? []).filter(p => p.id !== planId) });
       setAthlete(updated.find((a) => a.id === athlete!.id)!);
     } catch {
       setAthlete(previous);
@@ -39,26 +40,28 @@ export function usePlanHandlers(athlete: Athlete | null, setAthlete: Dispatch<Se
     }
   }
 
-  async function saveTrainingPlan(plan: TrainingPlan) {
-    const previous = athlete;
+  async function saveTrainingPlan(plan: TrainingPlan): Promise<boolean> {
     try {
       const updated = await saveTrainingPlanEntry(athlete!.id, plan);
       setAthlete(updated.find((a) => a.id === athlete!.id)!);
       showToast("Trainingsplan gespeichert.", "success");
+      return true;
     } catch {
-      setAthlete(previous);
       showToast("Fehler beim Speichern. Bitte erneut versuchen.", "error");
+      return false;
     }
   }
 
   async function deleteTrainingPlan(planId: string) {
     const previous = athlete;
-    const optimisticPlans = (athlete!.trainingPlans ?? []).filter((p) => p.id !== planId);
-    const activeWasDeleted = athlete!.trainingPlan?.id === planId;
-    const newActivePlan = activeWasDeleted ? (optimisticPlans.find((p) => p.isActive) ?? optimisticPlans[0] ?? null) : athlete!.trainingPlan;
-    setAthlete((prev) => prev ? { ...prev, trainingPlans: optimisticPlans, trainingPlan: newActivePlan ?? undefined } : prev);
+    setAthlete((prev) => prev ? { ...prev, trainingPlans: (prev.trainingPlans ?? []).filter((p) => p.id !== planId) } : prev);
     try {
-      const updated = await updateAthlete(athlete!.id, { trainingPlans: optimisticPlans, trainingPlan: newActivePlan ?? undefined });
+      const fresh = await getAthlete(athlete!.id);
+      const plans = (fresh.trainingPlans ?? []).filter((p) => p.id !== planId);
+      const current = fresh.trainingPlan?.id === planId
+        ? plans.find((p) => p.isActive !== false) ?? plans[0]
+        : fresh.trainingPlan;
+      const updated = await updateAthlete(athlete!.id, { trainingPlans: plans, trainingPlan: current });
       setAthlete(updated.find((a) => a.id === athlete!.id)!);
       showToast("Trainingsplan gelöscht.", "success");
     } catch {
@@ -67,29 +70,28 @@ export function usePlanHandlers(athlete: Athlete | null, setAthlete: Dispatch<Se
     }
   }
 
-  async function saveSupplementPlan(plan: SupplementPlan) {
-    const previous = athlete;
+  async function saveSupplementPlan(plan: SupplementPlan): Promise<boolean> {
     try {
       const updated = await saveSupplementPlanEntry(athlete!.id, plan);
       setAthlete(updated.find((a) => a.id === athlete!.id)!);
       showToast("Supplement-Plan gespeichert.", "success");
+      return true;
     } catch {
-      setAthlete(previous);
       showToast("Fehler beim Speichern. Bitte erneut versuchen.", "error");
+      return false;
     }
   }
 
   async function deleteSupplementPlan(planId: string) {
     const previous = athlete;
-    const existing = athlete!.supplementPlans ?? (athlete!.supplementPlan ? [athlete!.supplementPlan] : []);
-    const optimisticPlans = existing.filter((p) => p.id !== planId);
-    const activeWasDeleted = athlete!.supplementPlan?.id === planId;
-    const newActivePlan = activeWasDeleted
-      ? (optimisticPlans.find((p) => p.isActive) ?? optimisticPlans[0] ?? null)
-      : athlete!.supplementPlan;
-    setAthlete((prev) => prev ? { ...prev, supplementPlans: optimisticPlans, supplementPlan: newActivePlan ?? undefined } : prev);
+    setAthlete((prev) => prev ? { ...prev, supplementPlans: (prev.supplementPlans ?? []).filter((p) => p.id !== planId) } : prev);
     try {
-      const updated = await updateAthlete(athlete!.id, { supplementPlans: optimisticPlans, supplementPlan: newActivePlan ?? undefined });
+      const fresh = await getAthlete(athlete!.id);
+      const plans = (fresh.supplementPlans ?? []).filter((p) => p.id !== planId);
+      const current = fresh.supplementPlan?.id === planId
+        ? plans.find((p) => p.isActive !== false) ?? plans[0]
+        : fresh.supplementPlan;
+      const updated = await updateAthlete(athlete!.id, { supplementPlans: plans, supplementPlan: current });
       setAthlete(updated.find((a) => a.id === athlete!.id)!);
       showToast("Supplementplan gelöscht.", "success");
     } catch {
@@ -142,8 +144,7 @@ export function usePlanHandlers(athlete: Athlete | null, setAthlete: Dispatch<Se
     onToggleTrainingPlanActive: handleToggleTrainingPlanActive,
     onToggleSupplementPlanActive: handleToggleSupplementPlanActive,
     onPlansImported: async () => {
-      const found = (await loadAthletes()).find((a) => a.id === athlete!.id);
-      if (found) setAthlete(found);
+      setAthlete(await getAthlete(athlete!.id));
     },
   };
 }

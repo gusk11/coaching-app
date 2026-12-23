@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createSupabaseAdmin } from "@/lib/supabase-server";
 import { getRequestAuth, FORBIDDEN } from "@/lib/route-auth";
+import { normalizeCode, stripPin } from "@/lib/onboarding-code";
 
 export async function GET(req: NextRequest) {
   const { isCoach } = await getRequestAuth(req);
@@ -9,17 +10,18 @@ export async function GET(req: NextRequest) {
   const supabase = createSupabaseAdmin();
   const { data, error } = await supabase.from("onboarding_codes").select("*");
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-  return NextResponse.json(data ?? []);
+  return NextResponse.json((data ?? []).map((r) => ({ ...r, draft: stripPin(r.draft) })));
 }
 
 export async function POST(req: NextRequest) {
   const { isCoach } = await getRequestAuth(req);
   if (!isCoach) return FORBIDDEN();
 
-  const { code } = await req.json().catch(() => ({}));
-  if (typeof code !== "string" || !code.trim()) {
+  const body = await req.json().catch(() => ({}));
+  if (!normalizeCode(body.code)) {
     return NextResponse.json({ error: "Code required" }, { status: 400 });
   }
+  const code = (body.code as string).trim();
 
   const supabase = createSupabaseAdmin();
   const id = `oc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;

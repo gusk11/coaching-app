@@ -1,8 +1,12 @@
 import { DailyCheckIn, SeasonPhase, SeasonPlan, PhaseType } from "@/types";
+import { addDays, todayISO } from "@/lib/utils";
+
+export { addDays, todayISO };
 
 export const DEFAULT_CORRIDOR_KG = 0.5;
-export const DEFAULT_GREEN_PCT = 25;
-export const DEFAULT_YELLOW_PCT = 50;
+/** Traffic light zones: ± % of the planned rate. */
+const TOLERANCE_GREEN_PCT = 25;
+const TOLERANCE_YELLOW_PCT = 50;
 
 export type Ampel = "green" | "yellow" | "red" | "gray";
 
@@ -36,28 +40,14 @@ export interface ActualRate {
 
 // ─── Date utils ───────────────────────────────────────────────────────────────
 
-export function toISO(d: Date): string {
-  return d.toISOString().split("T")[0];
-}
-
 export function parseISO(iso: string): Date {
   return new Date(iso + "T12:00:00Z");
-}
-
-export function todayISO(): string {
-  return toISO(new Date());
 }
 
 export function daysBetween(aIso: string, bIso: string): number {
   const a = parseISO(aIso).getTime();
   const b = parseISO(bIso).getTime();
   return Math.round((b - a) / (1000 * 60 * 60 * 24));
-}
-
-export function addDays(iso: string, days: number): string {
-  const d = parseISO(iso);
-  d.setUTCDate(d.getUTCDate() + days);
-  return toISO(d);
 }
 
 export function weeksBetween(aIso: string, bIso: string): number {
@@ -84,19 +74,14 @@ export function weightTrend7(entries: DailyCheckIn[], date: string): number | nu
   return Math.round((sum / window.length) * 100) / 100;
 }
 
-/**
- * Approx. latest trend as of today for display anywhere needing "current weight".
- */
-export function currentTrend(entries: DailyCheckIn[]): number | null {
-  return weightTrend7(entries, todayISO());
-}
-
 // ─── Default start weight for new phases ──────────────────────────────────────
 
 export function defaultStartWeight(
   plan: SeasonPlan | undefined,
   newPhaseStartDate: string,
-  entries: DailyCheckIn[]
+  entries: DailyCheckIn[],
+  /** Used when there are too few recent weigh-ins for a trend. */
+  currentWeight: number
 ): number {
   const today = todayISO();
   if (newPhaseStartDate <= today) {
@@ -114,7 +99,7 @@ export function defaultStartWeight(
     if (first) return first.startWeight;
   }
   const latest = weightTrend7(entries, today);
-  return latest ?? 80;
+  return latest ?? (currentWeight || 80);
 }
 
 // ─── Phase recomputation ──────────────────────────────────────────────────────
@@ -192,23 +177,29 @@ export function buildTargetCurve(plan: SeasonPlan): TargetPoint[] {
   return dedup;
 }
 
-export function targetAt(plan: SeasonPlan, date: string): number | null {
-  const phase = findPhaseAt(plan, date);
-  if (!phase) return null;
-  const total = Math.max(1, daysBetween(phase.startDate, phase.endDate));
-  const elapsed = Math.max(0, Math.min(total, daysBetween(phase.startDate, date)));
-  const ratio = elapsed / total;
-  return round2(phase.startWeight + (phase.targetWeight - phase.startWeight) * ratio);
-}
-
 export function findPhaseAt(plan: SeasonPlan, date: string): SeasonPhase | undefined {
   return plan.phases.find((p) => date >= p.startDate && date <= p.endDate);
 }
 
+/**
+ * Phase running today; before the plan starts (or in a gap of an old plan) the next one.
+ * Undefined once the last phase has ended.
+ */
 export function activePhase(plan: SeasonPlan): SeasonPhase | undefined {
   const today = todayISO();
   return findPhaseAt(plan, today)
-    ?? [...plan.phases].sort((a, b) => a.startDate.localeCompare(b.startDate))[0];
+    ?? sortPhases(plan.phases).find((p) => p.startDate > today);
+}
+
+/** The last phase, if the whole plan lies in the past. */
+export function finishedPlanLastPhase(plan: SeasonPlan): SeasonPhase | undefined {
+  const today = todayISO();
+  if (plan.phases.some((p) => p.endDate >= today)) return undefined;
+  return sortPhases(plan.phases).at(-1);
+}
+
+function sortPhases(phases: SeasonPhase[]): SeasonPhase[] {
+  return [...phases].sort((a, b) => a.startDate.localeCompare(b.startDate));
 }
 
 // ─── Actual rate over a range ─────────────────────────────────────────────────
@@ -340,8 +331,6 @@ export function phaseStatus(phase: SeasonPhase, entries: DailyCheckIn[]): PhaseS
     };
   }
 
-  const greenPct = phase.toleranceGreenPct ?? DEFAULT_GREEN_PCT;
-  const yellowPct = phase.toleranceYellowPct ?? DEFAULT_YELLOW_PCT;
   const absTargetRate = Math.abs(targetRate);
   if (absTargetRate < 1e-6) {
     // Treat near-zero rate like maintenance (fall through to deviation check)
@@ -354,8 +343,8 @@ export function phaseStatus(phase: SeasonPhase, entries: DailyCheckIn[]): PhaseS
   const diffPct = ((actualRateKgPerWeek - targetRate) / absTargetRate) * 100;
   const absDiff = Math.abs(diffPct);
   let ampel: Ampel = "green";
-  if (absDiff > yellowPct) ampel = "red";
-  else if (absDiff > greenPct) ampel = "yellow";
+  if (absDiff > TOLERANCE_YELLOW_PCT) ampel = "red";
+  else if (absDiff > TOLERANCE_GREEN_PCT) ampel = "yellow";
 
   // Direction mismatch (e.g. target is cut but athlete is gaining) → at least yellow
   const dirMismatch = Math.sign(actualRateKgPerWeek) !== Math.sign(targetRate) && Math.abs(actualRateKgPerWeek) > absTargetRate * 0.25;
@@ -423,46 +412,111 @@ export function progress(phase: SeasonPhase, plan: SeasonPlan): Progress {
   return { phasePercent, overallPercent };
 }
 
-// ─── Shift subsequent phases ──────────────────────────────────────────────────
+// ─── Phase chaining ───────────────────────────────────────────────────────────
+// Used by the editor only: stored plans are never rewritten just by opening them.
+
+const isCorridorPhase = (p: SeasonPhase) => p.type === "maintenance" || p.type === "peak";
+
+/** Moves a phase to a new start date/weight, keeping its duration and target weight. */
+function follow(phase: SeasonPhase, startDate: string, startWeight: number): SeasonPhase {
+  if (phase.startDate === startDate && phase.startWeight === startWeight) return phase;
+  const duration = daysBetween(phase.startDate, phase.endDate);
+  // A flat maintenance/peak phase stays flat.
+  const flat = isCorridorPhase(phase) && phase.targetWeight === phase.startWeight;
+  const next = {
+    ...phase,
+    startDate,
+    endDate: addDays(startDate, duration),
+    startWeight,
+    targetWeight: flat ? startWeight : phase.targetWeight,
+  };
+  if (phase.startWeight === startWeight) return next;
+  const weeks = duration / 7;
+  return { ...next, targetRatePerWeek: weeks > 0 ? round2((next.targetWeight - startWeight) / weeks) : 0 };
+}
+
+/**
+ * Re-chains phases (in the given order) from index `from` on: each one starts where the
+ * previous one ends, with its target weight. `anchor` is the start of a new first phase.
+ */
+export function rechainPhases(
+  phases: SeasonPhase[],
+  from: number,
+  anchor?: Pick<SeasonPhase, "startDate" | "startWeight">
+): SeasonPhase[] {
+  const out = [...phases];
+  for (let i = Math.max(0, from); i < out.length; i++) {
+    const prev = out[i - 1];
+    if (prev) out[i] = follow(out[i], prev.endDate, prev.targetWeight);
+    else if (anchor) out[i] = follow(out[i], anchor.startDate, anchor.startWeight);
+  }
+  return out;
+}
+
+const CHAIN_KEYS = ["startDate", "endDate", "startWeight", "targetWeight", "targetRatePerWeek"] as const;
 
 /**
  * Applies a patch to one phase and keeps the plan contiguous:
- * - a new start date moves the previous phase's end date to it (its rate is recomputed),
- * - a changed end date (typed or derived from the rate) shifts all later phases by the same days.
+ * - a new start date moves the previous phase's end date to it,
+ * - a changed date, weight or rate re-chains all following phases.
+ * Name, type, notes etc. change nothing else.
  */
 export function chainPhaseUpdate(phases: SeasonPhase[], id: string, patch: Partial<SeasonPhase>): SeasonPhase[] {
-  const sorted = [...phases].sort((a, b) => a.startDate.localeCompare(b.startDate));
+  const sorted = sortPhases(phases);
   const idx = sorted.findIndex((p) => p.id === id);
   if (idx === -1) return phases;
   const old = sorted[idx];
-  const updated = recomputePhase({ ...old, ...patch });
-  sorted[idx] = updated;
+  if (!CHAIN_KEYS.some((k) => k in patch)) {
+    sorted[idx] = { ...old, ...patch };
+    return sorted;
+  }
   const prev = sorted[idx - 1];
+  const synced = prev ? follow(old, old.startDate, prev.targetWeight) : old;
+  const updated = recomputePhase({ ...synced, ...patch });
+  sorted[idx] = updated;
   if (prev && updated.startDate !== old.startDate && updated.startDate > prev.startDate) {
     sorted[idx - 1] = recomputePhase({ ...prev, endDate: updated.startDate, inputMode: "target_and_date" });
   }
-  const shift = daysBetween(old.endDate, updated.endDate);
-  if (shift !== 0) {
-    for (let i = idx + 1; i < sorted.length; i++) {
-      sorted[i] = { ...sorted[i], startDate: addDays(sorted[i].startDate, shift), endDate: addDays(sorted[i].endDate, shift) };
-    }
-  }
-  return sorted;
+  return rechainPhases(sorted, idx + 1);
 }
 
-export function shiftPhasesAfter(plan: SeasonPlan, phaseId: string, days: number): SeasonPlan {
-  const sorted = [...plan.phases].sort((a, b) => a.startDate.localeCompare(b.startDate));
-  const idx = sorted.findIndex((p) => p.id === phaseId);
-  if (idx === -1) return plan;
-  const next = sorted.map((p, i) => {
-    if (i <= idx) return p;
-    return {
-      ...p,
-      startDate: addDays(p.startDate, days),
-      endDate: addDays(p.endDate, days),
-    };
+/** Removes a phase; the following ones move up. */
+export function removePhaseChained(phases: SeasonPhase[], id: string): SeasonPhase[] {
+  const sorted = sortPhases(phases);
+  const idx = sorted.findIndex((p) => p.id === id);
+  if (idx === -1) return phases;
+  const [removed] = sorted.splice(idx, 1);
+  return rechainPhases(sorted, idx, removed);
+}
+
+/** Inserts a copy (same duration and weight change) right after the original. */
+export function duplicatePhaseChained(phases: SeasonPhase[], id: string, newId: string): SeasonPhase[] {
+  const sorted = sortPhases(phases);
+  const idx = sorted.findIndex((p) => p.id === id);
+  if (idx === -1) return phases;
+  const src = sorted[idx];
+  const copy = recomputePhase({
+    ...src,
+    id: newId,
+    startDate: src.endDate,
+    endDate: addDays(src.endDate, daysBetween(src.startDate, src.endDate)),
+    startWeight: src.targetWeight,
+    targetWeight: round2(src.targetWeight + (src.targetWeight - src.startWeight)),
   });
-  return { ...plan, phases: next, updatedAt: new Date().toISOString() };
+  sorted.splice(idx + 1, 0, copy);
+  return rechainPhases(sorted, idx + 2);
+}
+
+/** Swaps a phase with its neighbour; durations and target weights stay with their phase. */
+export function movePhaseChained(phases: SeasonPhase[], id: string, dir: -1 | 1): SeasonPhase[] {
+  const sorted = sortPhases(phases);
+  const idx = sorted.findIndex((p) => p.id === id);
+  const other = idx + dir;
+  if (idx === -1 || other < 0 || other >= sorted.length) return phases;
+  const from = Math.min(idx, other);
+  const slot = sorted[from];
+  [sorted[idx], sorted[other]] = [sorted[other], sorted[idx]];
+  return rechainPhases(sorted, from, slot);
 }
 
 // ─── Templates ────────────────────────────────────────────────────────────────
@@ -481,7 +535,6 @@ export function createTemplate(
   planTitle = "Jahresplan"
 ): SeasonPlan {
   const nowIso = new Date().toISOString();
-  const base = { toleranceGreenPct: DEFAULT_GREEN_PCT, toleranceYellowPct: DEFAULT_YELLOW_PCT };
   const makePhase = (overrides: Partial<SeasonPhase>): SeasonPhase => {
     const defaults: SeasonPhase = {
       id: newPhaseId("ph"),
@@ -493,7 +546,6 @@ export function createTemplate(
       startWeight,
       targetWeight: startWeight,
       targetRatePerWeek: 0,
-      ...base,
     };
     return recomputePhase({ ...defaults, ...overrides });
   };
@@ -597,6 +649,16 @@ export function planWarnings(plan: SeasonPlan): PlanWarning[] {
     }
   }
   for (const p of sorted) {
+    if (p.endDate <= p.startDate) {
+      warnings.push({ kind: "overlap", message: `Enddatum von "${p.name}" liegt nicht nach dem Startdatum`, phaseId: p.id });
+    }
+    const delta = p.targetWeight - p.startWeight;
+    const losing = p.type === "cut" || p.type === "mini_cut";
+    if ((p.type === "bulk" && (p.targetRatePerWeek < 0 || delta < 0)) || (losing && (p.targetRatePerWeek > 0 || delta > 0))) {
+      warnings.push({ kind: "rate_direction", message: `Rate in "${p.name}" hat für ${phaseTypeLabel(p.type)} das falsche Vorzeichen`, phaseId: p.id });
+    } else if (p.targetRatePerWeek * delta < 0) {
+      warnings.push({ kind: "rate_direction", message: `Rate in "${p.name}" passt nicht zu Start- und Zielgewicht`, phaseId: p.id });
+    }
     if (p.startWeight <= 0) continue;
     const pctPerWeek = (p.targetRatePerWeek / p.startWeight) * 100;
     if ((p.type === "bulk") && pctPerWeek > 0.25) {

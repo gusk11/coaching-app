@@ -1,16 +1,16 @@
 "use client";
 import { useCallback, useEffect, useState, useMemo } from "react";
 import { useRouter } from "next/navigation";
-import { Athlete, WeeklyCheckIn, VideoFeedback } from "@/types";
-import { loadAuth, loadAthletes, addDailyCheckIn, addWeeklyCheckIn, deleteDailyCheckIn, deleteWeeklyCheckIn, loadVideoFeedbacks } from "@/lib/store";
+import { Athlete, DailyCheckIn, WeeklyCheckIn, VideoFeedback } from "@/types";
+import { loadAuth, loadAthletes, addDailyCheckIn, addWeeklyCheckIn, updateWeeklyCheckIn, deleteDailyCheckIn, deleteWeeklyCheckIn, loadVideoFeedbacks } from "@/lib/store";
 import { showToast } from "@/components/ui/Toast";
 import { DEFAULT_DAILY_CHECK_CONFIG } from "@/types";
 import { AppShell } from "@/components/layout/AppShell";
-import { DailyCheckInForm } from "@/components/athlete/DailyCheckInForm";
+import { DailyCheckInForm, lastKnownWeight } from "@/components/athlete/DailyCheckInForm";
+import { LoadError } from "@/components/athlete/LoadError";
 import { WeeklyCheckInForm } from "@/components/athlete/WeeklyCheckInForm";
-import { WeekBulkBackfill } from "@/components/athlete/WeekBulkBackfill";
 import { ToolIntroVideo } from "@/components/athlete/ToolIntroVideo";
-import { isCheckInDay, getCheckInWeekStart, todayISO } from "@/lib/utils";
+import { isCheckInDay, getCheckInWeekStart, todayISO, toLocalISODate } from "@/lib/utils";
 import { ChevronRight, Pencil, Trash2, X, ExternalLink } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { LoadingScreen } from "@/components/ui/LoadingScreen";
@@ -24,12 +24,19 @@ function fmtWeekLabel(weekStart: string): string {
   return `${fmt(start)} – ${fmt(end)}`;
 }
 
+function minBackfillDate(): string {
+  const d = new Date();
+  d.setDate(d.getDate() - 90);
+  return toLocalISODate(d);
+}
+
 const DAY_NAMES = ["Sonntag", "Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag"];
 const iconBtn = "w-7 h-7 rounded-lg flex items-center justify-center transition-colors";
 
 export default function CheckInsPage() {
   const router = useRouter();
   const [athlete, setAthlete] = useState<Athlete | null>(null);
+  const [loadError, setLoadError] = useState(false);
   const [activeTab, setActiveTab] = useState<"daily" | "weekly">("daily");
   const [videoFeedbacks, setVideoFeedbacks] = useState<VideoFeedback[]>([]);
 
@@ -83,12 +90,12 @@ export default function CheckInsPage() {
     const auth = loadAuth();
     if (auth.role !== "athlete" || !auth.athleteId) { router.replace("/login"); return; }
     const athleteId = auth.athleteId;
-    Promise.all([loadAthletes(), loadVideoFeedbacks(athleteId)]).then(([athletes, fbs]) => {
+    Promise.all([loadAthletes(), loadVideoFeedbacks(athleteId).catch((): VideoFeedback[] => [])]).then(([athletes, fbs]) => {
       const found = athletes.find((a) => a.id === athleteId);
       if (!found) { router.replace("/login"); return; }
       setAthlete(found);
       setVideoFeedbacks(fbs.filter((f) => f.linkedWeeklyCheckInId));
-    });
+    }).catch(() => setLoadError(true));
   }, [router]);
 
   function linkedFeedbackFor(weeklyCheckInId: string): VideoFeedback | undefined {
@@ -105,7 +112,7 @@ export default function CheckInsPage() {
     for (let i = 13; i >= 0; i--) {
       const d = new Date(todayDate);
       d.setDate(todayDate.getDate() - i);
-      days.push(d.toISOString().split("T")[0]);
+      days.push(toLocalISODate(d));
     }
     return days;
   }, [today]);
@@ -113,7 +120,7 @@ export default function CheckInsPage() {
   if (!athlete) {
     return (
       <AppShell role="athlete" title="Check-ins">
-        <LoadingScreen />
+        {loadError ? <LoadError /> : <LoadingScreen />}
       </AppShell>
     );
   }
@@ -133,15 +140,17 @@ export default function CheckInsPage() {
     ? athlete.dailyCheckIns.find((ci) => ci.date === dayModalDate)
     : undefined;
 
-  async function handleDayModalSubmit(data: any) {
+  async function handleDayModalSubmit(data: Omit<DailyCheckIn, "id" | "athleteId">) {
     try {
       const updated = await addDailyCheckIn(athlete!.id, data);
       setAthlete(updated.find((a) => a.id === athlete!.id)!);
       setDayModalDate(null);
       setDayModalDirty(false);
       showToast("Daily Check-in gespeichert.", "success");
+      return true;
     } catch {
       showToast("Fehler beim Speichern. Bitte erneut versuchen.", "error");
+      return false;
     }
   }
 
@@ -161,32 +170,33 @@ export default function CheckInsPage() {
     }
   }
 
-  async function handleWeeklySubmit(data: any) {
+  async function handleWeeklySubmit(data: Omit<WeeklyCheckIn, "id" | "athleteId">) {
     try {
-      const updated = await addWeeklyCheckIn(athlete!.id, data);
+      const updated = editing && existingWeekly
+        ? await updateWeeklyCheckIn(athlete!.id, existingWeekly.id, data)
+        : await addWeeklyCheckIn(athlete!.id, data);
       setAthlete(updated.find((a) => a.id === athlete!.id)!);
       setEditing(false);
       showToast("Weekly Check-in gespeichert.", "success");
+      return true;
     } catch {
       showToast("Fehler beim Speichern. Bitte erneut versuchen.", "error");
+      return false;
     }
   }
 
-  async function handleEditWeeklySubmit(data: any) {
+  async function handleEditWeeklySubmit(data: Omit<WeeklyCheckIn, "id" | "athleteId">) {
     try {
-      const updated = await addWeeklyCheckIn(athlete!.id, data);
+      const updated = await updateWeeklyCheckIn(athlete!.id, editWeeklyCI!.id, data);
       setAthlete(updated.find((a) => a.id === athlete!.id)!);
       setEditWeeklyCI(null);
       setEditWeeklyDirty(false);
       showToast("Weekly Check-in aktualisiert.", "success");
+      return true;
     } catch {
       showToast("Fehler beim Speichern. Bitte erneut versuchen.", "error");
+      return false;
     }
-  }
-
-  function handleBulkUpdate(athletes: Athlete[]) {
-    const found = athletes.find((a) => a.id === athlete!.id);
-    if (found) setAthlete(found);
   }
 
   async function handleDeleteDaily(checkInId: string) {
@@ -292,8 +302,22 @@ export default function CheckInsPage() {
               );
             })()}
 
-            {/* Bulk retroactive entry */}
-            <WeekBulkBackfill athlete={athlete} onUpdate={handleBulkUpdate} />
+            {/* Days older than the tiles */}
+            <label className="flex items-center justify-between gap-3 px-1">
+              <span className="text-xs text-[#5a7090]">Anderen Tag nachtragen</span>
+              <input
+                type="date"
+                min={minBackfillDate()}
+                max={today}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  if (v < minBackfillDate() || v > today) return;
+                  setDayModalDate(v);
+                  e.target.value = "";
+                }}
+                className="bg-[#0f1624] border border-[#1e2d42] rounded-xl px-3 py-2 text-[#f0f4ff] text-sm focus:outline-none focus:border-[#3b82f6]"
+              />
+            </label>
 
             {/* Past daily check-ins */}
             {pastDailyCheckIns.length > 0 && (
@@ -362,11 +386,11 @@ export default function CheckInsPage() {
                       </div>
                       <div className="flex flex-col gap-0.5">
                         <span className="text-[#5a7090]">Schlaf</span>
-                        <span className="text-[#f0f4ff]">{ci.sleepHours}h</span>
+                        <span className="text-[#f0f4ff]">{ci.sleepHours ? `${ci.sleepHours}h` : "–"}</span>
                       </div>
                       <div className="flex flex-col gap-0.5">
                         <span className="text-[#5a7090]">Schritte</span>
-                        <span className="text-[#f0f4ff]">{ci.steps.toLocaleString()}</span>
+                        <span className="text-[#f0f4ff]">{ci.steps ? ci.steps.toLocaleString("de-DE") : "–"}</span>
                       </div>
                       <div className="flex flex-col gap-0.5">
                         <span className="text-[#5a7090]">Training</span>
@@ -624,6 +648,7 @@ export default function CheckInsPage() {
                 athleteId={athlete.id}
                 existingToday={dayModalExisting}
                 date={dayModalDate}
+                lastWeight={lastKnownWeight(athlete)}
                 onSubmit={handleDayModalSubmit}
                 onDirtyChange={setDayModalDirty}
                 checkConfig={{ ...DEFAULT_DAILY_CHECK_CONFIG, ...athlete.dailyCheckConfig }}

@@ -1,4 +1,4 @@
-import { Athlete, CalorieTrackerDay, DailyCheckIn, FoodItem, Meal, MealEntry, NutritionStatusType, WeekAnalysis } from "@/types";
+import { Athlete, CalorieTrackerDay, DailyCheckIn, Meal, MealEntry, NutritionStatusType, WeekAnalysis } from "@/types";
 import { clsx, type ClassValue } from "clsx";
 import { twMerge } from "tailwind-merge";
 
@@ -6,65 +6,49 @@ export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
 }
 
-export function getWeekDates(dateStr: string): { start: string; end: string } {
-  const date = new Date(dateStr);
-  const day = date.getDay();
-  const diff = date.getDate() - day + (day === 0 ? -6 : 1);
-  const monday = new Date(date.setDate(diff));
-  const sunday = new Date(monday);
-  sunday.setDate(monday.getDate() + 6);
-  return {
-    start: toISODate(monday),
-    end: toISODate(sunday),
-  };
+/** Local calendar date (yyyy-mm-dd) of a Date. */
+export function toLocalISODate(d: Date): string {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
-export function toISODate(date: Date): string {
-  return date.toISOString().split("T")[0];
+export function todayISO(): string {
+  return toLocalISODate(new Date());
+}
+
+/** Calendar arithmetic on yyyy-mm-dd strings (UTC noon, so DST cannot shift the day). */
+export function addDays(iso: string, days: number): string {
+  const d = new Date(iso.slice(0, 10) + "T12:00:00Z");
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+
+export function getWeekDates(dateStr: string): { start: string; end: string } {
+  const day = new Date(dateStr.slice(0, 10) + "T12:00:00Z").getUTCDay();
+  const start = addDays(dateStr, day === 0 ? -6 : 1 - day);
+  return { start, end: addDays(start, 6) };
 }
 
 export function getCheckInsForWeek(
   checkIns: DailyCheckIn[],
   weekStart: string
 ): DailyCheckIn[] {
-  const start = new Date(weekStart);
-  const end = new Date(weekStart);
-  end.setDate(end.getDate() + 6);
-  return checkIns.filter((c) => {
-    const d = new Date(c.date);
-    return d >= start && d <= end;
-  });
+  const end = addDays(weekStart, 6);
+  return checkIns.filter((c) => c.date >= weekStart && c.date <= end);
 }
 
 export function getCheckInsForPreviousWeek(
   checkIns: DailyCheckIn[],
   weekStart: string
 ): DailyCheckIn[] {
-  const prevStart = new Date(weekStart);
-  prevStart.setDate(prevStart.getDate() - 7);
-  return getCheckInsForWeek(checkIns, toISODate(prevStart));
+  return getCheckInsForWeek(checkIns, addDays(weekStart, -7));
 }
 
-export function calculateCurrentWeekAverage(
-  checkIns: DailyCheckIn[],
-  todayStr?: string
-): number {
-  const today = todayStr ?? toISODate(new Date());
-  const { start } = getWeekDates(today);
-  const week = getCheckInsForWeek(checkIns, start);
-  if (!week.length) return 0;
-  return week.reduce((s, c) => s + c.weight, 0) / week.length;
-}
-
-export function calculatePreviousWeekAverage(
-  checkIns: DailyCheckIn[],
-  todayStr?: string
-): number {
-  const today = todayStr ?? toISODate(new Date());
-  const { start } = getWeekDates(today);
-  const prevWeek = getCheckInsForPreviousWeek(checkIns, start);
-  if (!prevWeek.length) return 0;
-  return prevWeek.reduce((s, c) => s + c.weight, 0) / prevWeek.length;
+/** Average body weight; check-ins without a weight are ignored. null = no data. */
+function averageWeight(checkIns: DailyCheckIn[]): number | null {
+  const weighed = checkIns.filter((c) => c.weight > 0);
+  if (!weighed.length) return null;
+  return weighed.reduce((s, c) => s + c.weight, 0) / weighed.length;
 }
 
 export function calculateWeightChangeKg(current: number, previous: number): number {
@@ -88,21 +72,10 @@ export function calculateGoalProgressPercent(
   currentWeight: number,
   targetWeight: number
 ): number {
-  if (currentWeight === targetWeight) return 100;
-
-  if (targetWeight > currentWeight) {
-    // Athlete needs to gain — anchor the floor at the lowest point seen
-    const effectiveStart = Math.min(startWeight, currentWeight);
-    const total = targetWeight - effectiveStart;
-    if (total <= 0) return 100;
-    return Math.round((Math.max(0, currentWeight - effectiveStart) / total) * 100);
-  } else {
-    // Athlete needs to lose — anchor the ceiling at the highest point seen
-    const effectiveStart = Math.max(startWeight, currentWeight);
-    const total = effectiveStart - targetWeight;
-    if (total <= 0) return 100;
-    return Math.min(100, Math.round((Math.max(0, effectiveStart - currentWeight) / total) * 100));
-  }
+  if (!(startWeight > 0 && currentWeight > 0 && targetWeight > 0)) return 0;
+  if (startWeight === targetWeight) return currentWeight === targetWeight ? 100 : 0;
+  const percent = ((startWeight - currentWeight) / (startWeight - targetWeight)) * 100;
+  return Math.round(Math.min(100, Math.max(0, percent)));
 }
 
 /**
@@ -189,22 +162,21 @@ export function analyzeWeek(
   athlete: Athlete,
   todayStr?: string
 ): WeekAnalysis {
-  const today = todayStr ?? toISODate(new Date());
-  const { start } = getWeekDates(today);
-  const currentAvg = calculateCurrentWeekAverage(athlete.dailyCheckIns, today);
-  const previousAvg = calculatePreviousWeekAverage(athlete.dailyCheckIns, today);
-  const changeKg = calculateWeightChangeKg(currentAvg, previousAvg);
-  const changePercent = calculateWeightChangePercent(currentAvg, previousAvg);
+  const { start } = getWeekDates(todayStr ?? todayISO());
+  const current = averageWeight(getCheckInsForWeek(athlete.dailyCheckIns, start));
+  const previous = averageWeight(getCheckInsForPreviousWeek(athlete.dailyCheckIns, start));
+  const both = current !== null && previous !== null;
+  const changeKg = both ? calculateWeightChangeKg(current, previous) : null;
 
   let trend: WeekAnalysis["trend"] = "stable";
-  if (changeKg > 0.2) trend = "rising";
-  else if (changeKg < -0.2) trend = "falling";
+  if (changeKg !== null && changeKg > 0.2) trend = "rising";
+  else if (changeKg !== null && changeKg < -0.2) trend = "falling";
 
   return {
-    currentWeekAvg: Math.round(currentAvg * 10) / 10,
-    previousWeekAvg: Math.round(previousAvg * 10) / 10,
+    currentWeekAvg: current === null ? null : Math.round(current * 10) / 10,
+    previousWeekAvg: previous === null ? null : Math.round(previous * 10) / 10,
     changeKg,
-    changePercent,
+    changePercent: both ? calculateWeightChangePercent(current, previous) : null,
     trend,
   };
 }
@@ -222,21 +194,6 @@ export function formatDateShort(dateStr: string): string {
     day: "2-digit",
     month: "short",
   });
-}
-
-export function todayISO(): string {
-  return toISODate(new Date());
-}
-
-/**
- * Computes the stable tracking key for a plan exercise.
- * Used to group logs by exercise+variant across plan changes.
- */
-export function getTrackingKey(exerciseDbId: string | undefined, variantLabel?: string): string | undefined {
-  if (!exerciseDbId) return undefined;
-  const label = variantLabel?.trim();
-  if (!label) return exerciseDbId;
-  return `${exerciseDbId}::${label.toLowerCase()}`;
 }
 
 export function buildTrackingKey(exercise: {
@@ -311,13 +268,9 @@ export function isCheckInDay(checkInDay: number): boolean {
  * next period.
  */
 export function getCheckInWeekStart(today: string, checkInDay: number): string {
-  const d = new Date(today + "T12:00:00");
-  const daysSince = (d.getDay() - checkInDay + 7) % 7;
-  const lastCheckInDate = new Date(d);
-  lastCheckInDate.setDate(d.getDate() - daysSince);
-  const start = new Date(lastCheckInDate);
-  start.setDate(lastCheckInDate.getDate() - 6);
-  return start.toISOString().split("T")[0];
+  const day = new Date(today + "T12:00:00Z").getUTCDay();
+  const daysSince = (day - checkInDay + 7) % 7;
+  return addDays(today, -daysSince - 6);
 }
 
 export function getWeekStart(date: Date): Date {
@@ -346,10 +299,8 @@ export function sanitizeHref(url: string | undefined | null): string {
 }
 
 export function getDefaultExportRange(): { from: string; to: string } {
-  const today = new Date();
-  const from = new Date(today);
-  from.setDate(today.getDate() - 6);
-  return { from: toISODate(from), to: toISODate(today) };
+  const to = todayISO();
+  return { from: addDays(to, -6), to };
 }
 
 export function downloadJson(data: unknown, filename: string): void {

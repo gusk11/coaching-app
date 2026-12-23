@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
-import { registerAthlete, getMaintenanceMode, validateOnboardingCode, saveLegalConsent, saveOnboardingDraft } from "@/lib/store";
+import { registerAthlete, getMaintenanceMode, validateOnboardingCode, saveOnboardingDraft } from "@/lib/store";
 import { showToast } from "@/components/ui/Toast";
 import { cn } from "@/lib/utils";
 import { DraftRestoreBanner } from "@/components/ui/DraftRestoreBanner";
@@ -322,6 +322,26 @@ function PinField({ label, hint, value, onChange, placeholder }: {
     </Q>
   );
 }
+
+/** The PIN is never saved in a draft. */
+function withoutPin(d: WizardData): Partial<WizardData> {
+  const rest: Partial<WizardData> = { ...d };
+  delete rest.pin;
+  delete rest.pinConfirm;
+  return rest;
+}
+
+/** API errors arrive as a JSON body. */
+function errorText(e: unknown, fallback: string): string {
+  if (!(e instanceof Error)) return fallback;
+  try {
+    return (JSON.parse(e.message) as { error?: string }).error ?? fallback;
+  } catch {
+    return e.message;
+  }
+}
+
+const PIN_AGAIN = "Bitte lege deine PIN erneut fest. Aus Sicherheitsgründen wird sie nicht zwischengespeichert.";
 
 function SectionDivider({ children }: { children: string }) {
   return <p className="text-xs text-[#5a7090] uppercase tracking-widest pt-2 pb-1 border-b border-[#1e2d42]">{children}</p>;
@@ -1081,6 +1101,7 @@ export function OnboardingWizard({ onComplete, onCancel, initialData }: Props) {
   const [resumeDraft, setResumeDraft] = useState<Partial<WizardData> | null>(null);
   const [resumeStep, setResumeStep] = useState(0);
   const [showResumePrompt, setShowResumePrompt] = useState(false);
+  const [returnStep, setReturnStep] = useState(0); // where to continue after re-entering the PIN
   const [legalState, setLegalState] = useState<LegalConsentState>({
     privacyAccepted: false,
     healthDataConsentAccepted: false,
@@ -1139,7 +1160,7 @@ export function OnboardingWizard({ onComplete, onCancel, initialData }: Props) {
 
   const { hasDraft, draftMeta, restoreDraft, discardDraft, clearDraft } = useDraft(
     `draft:v1:onboarding:${validatedCode}:wizard`,
-    data,
+    withoutPin(data),
     { enabled: phase === "questionnaire" && !!validatedCode }
   );
 
@@ -1199,8 +1220,8 @@ export function OnboardingWizard({ onComplete, onCancel, initialData }: Props) {
       } else {
         setCodeError("Dieser Code ist ungültig. Bitte kontaktiere deinen Coach.");
       }
-    } catch {
-      setCodeError("Ein Fehler ist aufgetreten. Bitte versuche es erneut.");
+    } catch (e) {
+      setCodeError(errorText(e, "Ein Fehler ist aufgetreten. Bitte versuche es erneut."));
     } finally {
       setCodeChecking(false);
     }
@@ -1210,12 +1231,13 @@ export function OnboardingWizard({ onComplete, onCancel, initialData }: Props) {
     const err = validateStep();
     if (err) { setError(err); return; }
     if (step < STEPS.length) {
-      const nextStep = step + 1;
+      const nextStep = Math.max(step + 1, returnStep);
+      setReturnStep(0);
       setStep(nextStep);
       setError("");
       scrollToTop();
       if (validatedCode) {
-        saveOnboardingDraft(validatedCode, nextStep, data as unknown as Record<string, unknown>).catch(() => {});
+        saveOnboardingDraft(validatedCode, nextStep, withoutPin(data) as Record<string, unknown>).catch(() => {});
       }
     } else {
       handleSubmit();
@@ -1230,7 +1252,18 @@ export function OnboardingWizard({ onComplete, onCancel, initialData }: Props) {
     }
   }
 
+  function askForPin(continueAt: number) {
+    setReturnStep(continueAt);
+    setStep(1);
+    setError(PIN_AGAIN);
+    scrollToTop();
+  }
+
   async function handleSubmit() {
+    if (data.pin.length < 4 || data.pin !== data.pinConfirm) {
+      askForPin(step);
+      return;
+    }
     setSubmitting(true);
     setError("");
     try {
@@ -1243,6 +1276,13 @@ export function OnboardingWizard({ onComplete, onCancel, initialData }: Props) {
       };
       const now = new Date().toISOString();
       const athlete = await registerAthlete({
+        legalConsent: {
+          privacyAccepted: legalState.privacyAccepted,
+          healthDataConsentAccepted: legalState.healthDataConsentAccepted,
+          signatureFullName: legalState.signatureFullName.trim(),
+          signedAt: now,
+          documentVersion: LEGAL_DOCUMENT_VERSION,
+        },
         name: data.name.trim(),
         email: data.email.trim(),
         pin: data.pin,
@@ -1261,18 +1301,11 @@ export function OnboardingWizard({ onComplete, onCancel, initialData }: Props) {
         profile: buildProfile(data),
         code: validatedCode || undefined,
       });
-      await saveLegalConsent(athlete.id, {
-        privacyAccepted: legalState.privacyAccepted,
-        healthDataConsentAccepted: legalState.healthDataConsentAccepted,
-        signatureFullName: legalState.signatureFullName.trim(),
-        signedAt: now,
-        documentVersion: LEGAL_DOCUMENT_VERSION,
-      });
       clearDraft();
       setCompletedAthleteId(athlete.id);
       setPhase("complete");
     } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : "Ein Fehler ist aufgetreten.");
+      setError(errorText(e, "Ein Fehler ist aufgetreten."));
       setSubmitting(false);
     }
   }
@@ -1297,8 +1330,10 @@ export function OnboardingWizard({ onComplete, onCancel, initialData }: Props) {
             <div className="flex flex-col gap-3">
               <button
                 onClick={() => {
-                  setData((d) => ({ ...d, ...(resumeDraft ?? {}) }));
-                  setStep(resumeStep);
+                  const restored = { ...data, ...(resumeDraft ?? {}) };
+                  setData(restored);
+                  if (restored.pin) setStep(resumeStep);
+                  else askForPin(resumeStep);
                   setShowResumePrompt(false);
                   setPhase("questionnaire");
                 }}

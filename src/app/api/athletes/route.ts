@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { createSupabaseAdmin } from "@/lib/supabase-server";
 import { getRequestAuth, UNAUTHORIZED, FORBIDDEN } from "@/lib/route-auth";
 import { athletes as initialAthletes } from "@/data/athletes";
+import { applyPin, normalizeEmail, sanitizeRow, toListRow } from "@/lib/athlete-rows";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 function athleteToRow(a: any): Record<string, unknown> {
@@ -56,14 +57,17 @@ export async function GET(req: NextRequest) {
   const supabase = createSupabaseAdmin();
 
   if (isCoach) {
-    let { data, error } = await supabase.from("athletes").select("*").order("name");
+    const res = await supabase.from("athletes").select("*").order("name");
+    const { error } = res;
+    let data = res.data;
     if (error) return NextResponse.json({ error: error.message }, { status: 500 });
     if (!data || data.length === 0) {
       const rows = initialAthletes.map(athleteToRow);
       await supabase.from("athletes").insert(rows);
-      return NextResponse.json(rows);
+      data = rows;
     }
-    return NextResponse.json(data);
+    const list = req.nextUrl.searchParams.get("view") === "list";
+    return NextResponse.json(data.map((r) => (list ? toListRow(r) : sanitizeRow(r, true))));
   }
 
   // Athlete: return only own row
@@ -72,7 +76,7 @@ export async function GET(req: NextRequest) {
     .select("*")
     .eq("id", athleteId);
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-  return NextResponse.json(data ?? []);
+  return NextResponse.json((data ?? []).map((r) => sanitizeRow(r, false)));
 }
 
 export async function POST(req: NextRequest) {
@@ -83,10 +87,20 @@ export async function POST(req: NextRequest) {
   const body = await req.json();
   const athleteNumber = body.athleteNumber ?? (await nextAthleteNumber(supabase));
   const row = athleteToRow({ ...body, athleteNumber });
+  await applyPin(row);
+
+  const email = normalizeEmail(row.email);
+  if (email) {
+    const { data: others, error: emailError } = await supabase.from("athletes").select("email");
+    if (emailError) return NextResponse.json({ error: emailError.message }, { status: 500 });
+    if ((others ?? []).some((o) => normalizeEmail(o.email) === email)) {
+      return NextResponse.json({ error: "E-Mail-Adresse bereits registriert." }, { status: 409 });
+    }
+  }
 
   const { error } = await supabase.from("athletes").insert(row);
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
 
   const { data } = await supabase.from("athletes").select("*").order("name");
-  return NextResponse.json(data ?? []);
+  return NextResponse.json((data ?? []).map((r) => sanitizeRow(r, true)));
 }

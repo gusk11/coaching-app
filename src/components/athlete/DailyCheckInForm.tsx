@@ -1,6 +1,6 @@
 "use client";
 import { useState, useRef, useEffect } from "react";
-import { DailyCheckIn, MealPlan, NutritionStatusType, DailyCheckConfig, DEFAULT_DAILY_CHECK_CONFIG } from "@/types";
+import { Athlete, DailyCheckIn, MealPlan, NutritionStatusType, DailyCheckConfig, DEFAULT_DAILY_CHECK_CONFIG } from "@/types";
 import { SliderInput } from "@/components/ui/SliderInput";
 import { NumberSliderInput } from "@/components/ui/NumberSliderInput";
 import { FloatingSaveButton } from "@/components/ui/FloatingSaveButton";
@@ -14,8 +14,17 @@ interface DailyCheckInFormProps {
   checkConfig?: DailyCheckConfig;
   date?: string; // defaults to todayISO()
   mealPlans?: MealPlan[];
-  onSubmit: (data: Omit<DailyCheckIn, "id" | "athleteId">) => void;
+  /** Prefill for a new entry, see lastKnownWeight(). */
+  lastWeight?: number;
+  /** Return false or reject if saving failed. */
+  onSubmit: (data: Omit<DailyCheckIn, "id" | "athleteId">) => void | boolean | Promise<void | boolean>;
   onDirtyChange?: (dirty: boolean) => void;
+}
+
+/** Latest recorded weight: last check-in with a weight, else the athlete's current weight. */
+export function lastKnownWeight(athlete: Athlete): number | undefined {
+  const latest = [...athlete.dailyCheckIns].sort((a, b) => b.date.localeCompare(a.date)).find((c) => c.weight > 0);
+  return latest?.weight ?? (athlete.currentWeight || undefined);
 }
 
 const nutritionOptions: { value: NutritionStatusType; label: string; desc: string }[] = [
@@ -25,33 +34,35 @@ const nutritionOptions: { value: NutritionStatusType; label: string; desc: strin
   { value: "no_exact_info",           label: "Keine genaue Angabe möglich",          desc: "Mengen unklar oder Plan nicht eingehalten" },
 ];
 
-export function DailyCheckInForm({ athleteId, existingToday, checkConfig, date, mealPlans, onSubmit, onDirtyChange }: DailyCheckInFormProps) {
+export function DailyCheckInForm({ athleteId, existingToday, checkConfig, date, mealPlans, lastWeight, onSubmit, onDirtyChange }: DailyCheckInFormProps) {
   const cfg: DailyCheckConfig = { ...DEFAULT_DAILY_CHECK_CONFIG, ...checkConfig };
   const init = existingToday;
 
-  const [weight, setWeight] = useState(init?.weight ?? 80);
+  // 0 means "no weight".
+  const startWeight = init?.weight || lastWeight || 0;
+  const [weight, setWeight] = useState(startWeight);
   const [weightInput, setWeightInput] = useState(
-    init?.weight != null ? String(init.weight).replace(".", ",") : "80"
+    startWeight ? String(startWeight).replace(".", ",") : ""
   );
   const [measurementTime, setMeasurementTime] = useState(init?.measurementTime ?? "07:00");
   const [appetite, setAppetite] = useState<1|2|3|4|5>((init?.appetite ?? 3) as 1|2|3|4|5);
   const [digestion, setDigestion] = useState<1|2|3|4|5>((init?.digestion ?? 3) as 1|2|3|4|5);
-  const [caffeine, setCaffeine] = useState(init?.caffeine ?? 200);
-  const [steps, setSteps] = useState(init?.steps ?? 8000);
+  const [caffeine, setCaffeine] = useState(init?.caffeine ?? 0);
+  const [steps, setSteps] = useState(init?.steps ?? 0);
   const [cardio, setCardio] = useState(init?.cardio ?? false);
-  const [cardioDuration, setCardioDuration] = useState(init?.cardioDuration ?? 30);
+  const [cardioDuration, setCardioDuration] = useState(init?.cardioDuration ?? 0);
   const [training, setTraining] = useState(init?.training ?? false);
   const [trainingQuality, setTrainingQuality] = useState<1|2|3|4|5>((init?.trainingQuality ?? 3) as 1|2|3|4|5);
-  const [sleepHours, setSleepHours] = useState(init?.sleepHours ?? 7);
+  const [sleepHours, setSleepHours] = useState(init?.sleepHours ?? 0);
   const [sleepQuality, setSleepQuality] = useState<1|2|3|4|5>(
     (init?.sleepQuality && init.sleepQuality <= 5 ? init.sleepQuality : 3) as 1|2|3|4|5
   );
-  const [sleepScore, setSleepScore] = useState(init?.sleepScore ?? 75);
-  const [restingHeartRate, setRestingHeartRate] = useState(init?.restingHeartRate ?? 55);
-  const [hrv, setHrv] = useState(init?.hrv ?? 50);
-  const [spO2, setSpO2] = useState(init?.spO2 ?? 98);
-  const [bpSystolic, setBpSystolic] = useState(init?.bloodPressure?.systolic ?? 120);
-  const [bpDiastolic, setBpDiastolic] = useState(init?.bloodPressure?.diastolic ?? 80);
+  const [sleepScore, setSleepScore] = useState(init?.sleepScore ?? 0);
+  const [restingHeartRate, setRestingHeartRate] = useState(init?.restingHeartRate ?? 0);
+  const [hrv, setHrv] = useState(init?.hrv ?? 0);
+  const [spO2, setSpO2] = useState(init?.spO2 ?? 0);
+  const [bpSystolic, setBpSystolic] = useState(init?.bloodPressure?.systolic ?? 0);
+  const [bpDiastolic, setBpDiastolic] = useState(init?.bloodPressure?.diastolic ?? 0);
   const [energyLevel, setEnergyLevel] = useState<1|2|3|4|5>((init?.energyLevel ?? 3) as 1|2|3|4|5);
   const [stressLevel, setStressLevel] = useState<1|2|3|4|5>((init?.stressLevel ?? 3) as 1|2|3|4|5);
   const [mood, setMood] = useState<1|2|3|4|5>((init?.mood ?? 3) as 1|2|3|4|5);
@@ -61,7 +72,7 @@ export function DailyCheckInForm({ athleteId, existingToday, checkConfig, date, 
     () => init ? normalizeNutritionStatus(init) : "meal_plan_followed"
   );
   const [selectedMealPlanId, setSelectedMealPlanId] = useState<string>(
-    init?.selectedMealPlanId ?? mealPlans?.[0]?.id ?? ""
+    init?.selectedMealPlanId ?? (mealPlans?.find((p) => p.isActive) ?? mealPlans?.find((p) => p.isActive !== false) ?? mealPlans?.[0])?.id ?? ""
   );
   const [noExactNutritionReason, setNoExactNutritionReason] = useState(
     init?.noExactNutritionReason ?? init?.deviationReason ?? ""
@@ -82,6 +93,9 @@ export function DailyCheckInForm({ athleteId, existingToday, checkConfig, date, 
   const [freemealFat, setFreemealFat] = useState(init?.freemealFat ?? 0);
 
   const formRef = useRef<HTMLFormElement>(null);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState(false);
+  const savingRef = useRef(false);
 
   const [customValues, setCustomValues] = useState<Record<string, string | number | boolean>>(
     () => init?.customFieldValues ?? {}
@@ -159,8 +173,9 @@ export function DailyCheckInForm({ athleteId, existingToday, checkConfig, date, 
     setCustomValues((prev) => ({ ...prev, [id]: value }));
   }
 
-  function handleSubmit(e: React.FormEvent) {
+  async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
+    if (savingRef.current) return;
 
     const legacyCompliance =
       nutritionStatus === "calorie_tracker_used" ? "tracked_in_calorie_tracker"
@@ -169,7 +184,7 @@ export function DailyCheckInForm({ athleteId, existingToday, checkConfig, date, 
 
     const isPlanBased = nutritionStatus === "meal_plan_followed" || nutritionStatus === "plan_followed_freemeal";
 
-    onSubmit({
+    const data: Omit<DailyCheckIn, "id" | "athleteId"> = {
       date: date ?? todayISO(),
       weight,
       measurementTime,
@@ -178,16 +193,16 @@ export function DailyCheckInForm({ athleteId, existingToday, checkConfig, date, 
       caffeine: cfg.caffeine ? caffeine : 0,
       steps: cfg.steps ? steps : 0,
       cardio: cfg.cardioCompleted ? cardio : false,
-      cardioDuration: cfg.cardioCompleted && cardio ? cardioDuration : undefined,
+      cardioDuration: cfg.cardioCompleted && cardio ? cardioDuration || undefined : undefined,
       training: cfg.trainingCompleted ? training : false,
       trainingQuality: cfg.trainingCompleted && training ? trainingQuality : 3,
       sleepHours: cfg.sleepDuration ? sleepHours : 0,
       sleepQuality: cfg.sleepQuality ? sleepQuality : 3,
-      sleepScore: cfg.sleepScore ? sleepScore : undefined,
-      restingHeartRate: cfg.restingHeartRate ? restingHeartRate : undefined,
-      hrv: cfg.hrv ? hrv : undefined,
-      spO2: cfg.spO2 ? spO2 : undefined,
-      bloodPressure: cfg.bloodPressure ? { systolic: bpSystolic, diastolic: bpDiastolic } : undefined,
+      sleepScore: cfg.sleepScore ? sleepScore || undefined : undefined,
+      restingHeartRate: cfg.restingHeartRate ? restingHeartRate || undefined : undefined,
+      hrv: cfg.hrv ? hrv || undefined : undefined,
+      spO2: cfg.spO2 ? spO2 || undefined : undefined,
+      bloodPressure: cfg.bloodPressure && (bpSystolic || bpDiastolic) ? { systolic: bpSystolic, diastolic: bpDiastolic } : undefined,
       energyLevel: cfg.energyLevel ? energyLevel : 3,
       stressLevel: cfg.stressLevel ? stressLevel : 3,
       mood: cfg.mood ? mood : 3,
@@ -209,8 +224,19 @@ export function DailyCheckInForm({ athleteId, existingToday, checkConfig, date, 
       freemealCarbs: cfg.nutritionCompliance && nutritionStatus === "plan_followed_freemeal" ? freemealCarbs : undefined,
       freemealFat: cfg.nutritionCompliance && nutritionStatus === "plan_followed_freemeal" ? freemealFat : undefined,
       customFieldValues: Object.keys(customValues).length > 0 ? customValues : undefined,
-    });
-    clearDraft();
+    };
+    savingRef.current = true;
+    setSaving(true);
+    setSaveError(false);
+    try {
+      if ((await onSubmit(data)) === false) { setSaveError(true); return; }
+      clearDraft();
+    } catch {
+      setSaveError(true);
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
+    }
   }
 
   const inputCls = "bg-[#0f1624] border border-[#1e2d42] rounded-xl px-3 py-2.5 text-[#f0f4ff] text-sm focus:outline-none focus:border-[#3b82f6] transition-colors";
@@ -233,13 +259,16 @@ export function DailyCheckInForm({ athleteId, existingToday, checkConfig, date, 
             <input
                 type="text"
                 inputMode="decimal"
+                required
+                pattern="0*([1-9][0-9]*([,.][0-9]*)?|0?[,.][0-9]*[1-9][0-9]*)"
+                title="Bitte gib dein Gewicht ein."
                 value={weightInput}
                 onChange={(e) => {
                   const raw = e.target.value;
                   if (!/^\d*[,.]?\d*$/.test(raw)) return;
                   setWeightInput(raw);
                   const parsed = parseFloat(raw.replace(",", "."));
-                  if (!isNaN(parsed)) setWeight(parsed);
+                  setWeight(isNaN(parsed) ? 0 : parsed);
                 }}
                 className={inputCls}
               />
@@ -632,7 +661,11 @@ export function DailyCheckInForm({ athleteId, existingToday, checkConfig, date, 
         </div>
       )}
 
-      <FloatingSaveButton onClick={() => formRef.current?.requestSubmit()} label="Check-in speichern" />
+      {saveError && (
+        <p role="alert" className="text-sm text-[#ef4444]">Speichern fehlgeschlagen. Deine Eingaben bleiben erhalten, bitte erneut versuchen.</p>
+      )}
+
+      <FloatingSaveButton onClick={() => formRef.current?.requestSubmit()} disabled={saving} label={saving ? "Speichern…" : "Check-in speichern"} />
     </form>
   );
 }

@@ -79,10 +79,15 @@ function FoodSearchPanel({
   onSelect,
   onClose,
   allFoods,
+  loadFailed,
+  onRetry,
 }: {
   onSelect: (amountG: number, food: FoodItem) => void;
   onClose: () => void;
-  allFoods: FoodItem[];
+  /** null while the food database is loading */
+  allFoods: FoodItem[] | null;
+  loadFailed: boolean;
+  onRetry: () => void;
 }) {
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<FoodItem | null>(null);
@@ -95,11 +100,14 @@ function FoodSearchPanel({
 
   const filtered = useMemo(
     () => {
-      const q = query.toLowerCase();
-      return allFoods.filter((f) =>
-        f.name.toLowerCase().includes(q) ||
-        f.category.toLowerCase().includes(q)
-      );
+      const q = query.trim().toLowerCase();
+      const rank = (f: FoodItem) => {
+        const name = f.name.toLowerCase();
+        return name.startsWith(q) ? 0 : name.includes(q) ? 1 : f.category.toLowerCase().includes(q) ? 2 : 3;
+      };
+      return (allFoods ?? [])
+        .filter((f) => f.isActive !== false && rank(f) < 3)
+        .sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name, "de"));
     },
     [allFoods, query]
   );
@@ -175,7 +183,17 @@ function FoodSearchPanel({
           </div>
           <div className="flex flex-col gap-1 max-h-64 overflow-y-auto">
             {/* Local results */}
-            {filtered.slice(0, 10).map((f) => (
+            {loadFailed ? (
+              <div className="px-3 py-2 flex items-center justify-between gap-2">
+                <p className="text-xs text-[#f59e0b]">Lebensmitteldatenbank nicht erreichbar.</p>
+                <button type="button" onClick={onRetry} className="text-xs text-[#3b82f6] hover:text-[#60a5fa]">Erneut versuchen</button>
+              </div>
+            ) : allFoods === null && (
+              <p className="text-xs text-[#5a7090] px-3 py-2 flex items-center gap-1.5">
+                <Loader2 size={12} className="animate-spin" /> Lebensmitteldatenbank lädt…
+              </p>
+            )}
+            {filtered.slice(0, 30).map((f) => (
               <button
                 key={f.id}
                 type="button"
@@ -189,12 +207,12 @@ function FoodSearchPanel({
                 <p className="text-sm text-[#f0f4ff]">{f.name}</p>
                 <p className="text-xs text-[#5a7090]">
                   {f.category} · {f.kcalPer100g} kcal · P {f.proteinPer100g}g / K {f.carbsPer100g}g / F {f.fatPer100g}g
-                  {f.servingLabel ? ` per ${f.servingLabel}` : " per 100g"}
+                  {f.servingLabel ? ` pro ${f.servingLabel}` : " pro 100 g"}
                 </p>
               </button>
             ))}
 
-            {filtered.length === 0 && query.trim().length < 3 && (
+            {allFoods !== null && filtered.length === 0 && query.trim().length < 3 && (
               <p className="text-sm text-[#5a7090] px-3 py-4 text-center">Kein Lebensmittel gefunden.</p>
             )}
 
@@ -235,7 +253,7 @@ function FoodSearchPanel({
                       <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#3b82f6]/15 text-[#3b82f6]">extern</span>
                     </div>
                     <p className="text-xs text-[#5a7090]">
-                      {r.category} · {r.kcalPer100g} kcal · P {r.proteinPer100g}g / K {r.carbsPer100g}g / F {r.fatPer100g}g per 100g
+                      {r.category} · {r.kcalPer100g} kcal · P {r.proteinPer100g}g / K {r.carbsPer100g}g / F {r.fatPer100g}g pro 100 g
                     </p>
                   </button>
                 ))}
@@ -494,19 +512,26 @@ interface Props {
   initialDay?: CalorieTrackerDay;
   mealPlan?: MealPlan;
   date: string;
-  athleteId: string;
-  onSave: (day: Omit<CalorieTrackerDay, "id" | "athleteId">) => void;
+  /** Must reject when saving fails. */
+  onSave: (day: Omit<CalorieTrackerDay, "id" | "athleteId">) => Promise<void>;
 }
 
-export function CalorieTracker({ initialDay, mealPlan, date, athleteId, onSave }: Props) {
+export function CalorieTracker({ initialDay, mealPlan, date, onSave }: Props) {
   const [meals, setMeals] = useState<CalorieTrackerMeal[]>(initialDay?.meals ?? []);
   const [openMealId, setOpenMealId] = useState<string | null>(null);
   const [foodSearchMealId, setFoodSearchMealId] = useState<string | null>(null);
   const [freeEntryMealId, setFreeEntryMealId] = useState<string | null>(null);
   const [showImportModal, setShowImportModal] = useState(false);
 
-  const [allFoods, setAllFoods] = useState<FoodItem[]>([]);
-  useEffect(() => { getAllFoodItems().then(setAllFoods); }, []);
+  const [allFoods, setAllFoods] = useState<FoodItem[] | null>(null);
+  const [foodsFailed, setFoodsFailed] = useState(false);
+  const loadFoods = useCallback(() => {
+    getAllFoodItems().then(
+      (foods) => { setAllFoods(foods); setFoodsFailed(false); },
+      () => setFoodsFailed(true)
+    );
+  }, []);
+  useEffect(loadFoods, [loadFoods]);
   const dayTotals = useMemo(() => sumEntries(meals.flatMap((m) => m.entries)), [meals]);
 
   const saveFn = useCallback(
@@ -517,7 +542,7 @@ export function CalorieTracker({ initialDay, mealPlan, date, athleteId, onSave }
     value: meals,
     save: saveFn,
     debounceMs: 1500,
-    isValid: meals.length > 0,
+    isValid: true,
   });
 
   function addMeal() {
@@ -676,6 +701,8 @@ export function CalorieTracker({ initialDay, mealPlan, date, athleteId, onSave }
                         onSelect={(amountG, food) => addFoodToMeal(meal.id, amountG, food)}
                         onClose={() => setFoodSearchMealId(null)}
                         allFoods={allFoods}
+                        loadFailed={foodsFailed}
+                        onRetry={loadFoods}
                       />
                     </div>
                   ) : freeEntryMealId === meal.id ? (
@@ -718,7 +745,7 @@ export function CalorieTracker({ initialDay, mealPlan, date, athleteId, onSave }
           >
             <Plus size={13} /> Mahlzeit hinzufügen
           </button>
-          {mealPlan && (
+          {!!mealPlan?.meals.length && (
             <button
               type="button"
               onClick={() => setShowImportModal(true)}

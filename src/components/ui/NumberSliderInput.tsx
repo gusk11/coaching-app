@@ -27,7 +27,7 @@ export function NumberSliderInput({
   const sliderMax = Math.max(max, value);
   const clampedSliderValue = Math.max(value, min);
   // Local text so the field can be emptied (no stuck digit / forced 0 while typing).
-  const [text, setText] = useState(String(value));
+  const [text, setText] = useState(value ? String(value) : "");
   const [lastValue, setLastValue] = useState(value);
   if (value !== lastValue) {
     setLastValue(value);
@@ -42,6 +42,7 @@ export function NumberSliderInput({
           <input
             type="number"
             step="any"
+            placeholder="–"
             value={text}
             onChange={(e) => {
               setText(e.target.value);

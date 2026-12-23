@@ -5,7 +5,7 @@ import { getAthleteCardStatus } from "@/lib/store";
 import {
   analyzeWeek, calculateDistanceToGoal, calculateGoalProgressPercent,
   getGoalLabel, getGoalColor, getTrendIcon, getTrendColor,
-  getLastTwoWeekStarts,
+  getLastTwoWeekStarts, todayISO,
 } from "@/lib/utils";
 import { ProgressBar } from "@/components/ui/ProgressBar";
 import { Badge } from "@/components/ui/Badge";
@@ -63,7 +63,7 @@ interface AthleteCardProps {
 
 export function AthleteCard({ athlete, checkInDate, isCheckInToday, hasPendingCheckIn, completedAt, onToggleDone, onReviewPlanChange, isNewSignup, onSignupSeen }: AthleteCardProps) {
   const router = useRouter();
-  const today = new Date().toISOString().slice(0, 10);
+  const today = todayISO();
   const analysis = analyzeWeek(athlete);
   const dist = calculateDistanceToGoal(athlete.currentWeight, athlete.targetWeight);
   const progress = calculateGoalProgressPercent(athlete.startWeight, athlete.currentWeight, athlete.targetWeight);
@@ -217,7 +217,7 @@ export function AthleteCard({ athlete, checkInDate, isCheckInToday, hasPendingCh
             {checkInDayLabel ? `Check-in-Tag: ${checkInDayLabel}` : "Check-in-Tag: –"}
           </span>
           <Badge variant={analysis.trend === "falling" && athlete.goalType === "cut" ? "success" : analysis.trend === "rising" && athlete.goalType === "bulk" ? "success" : "default"}>
-            {getTrendIcon(analysis.trend)} {analysis.changeKg > 0 ? "+" : ""}{analysis.changeKg} kg
+            {getTrendIcon(analysis.trend)} {analysis.changeKg === null ? "–" : `${analysis.changeKg > 0 ? "+" : ""}${analysis.changeKg} kg`}
           </Badge>
         </div>
 

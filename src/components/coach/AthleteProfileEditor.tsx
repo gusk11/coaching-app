@@ -1,95 +1,20 @@
 "use client";
-import { useRef, useState } from "react";
+import { useState } from "react";
 import { Athlete, AthleteProfile } from "@/types";
 import { AthleteStammdatenForm } from "@/components/athlete/AthleteStammdatenForm";
 import { showToast } from "@/components/ui/Toast";
 import { cn, copyTextToClipboard } from "@/lib/utils";
 import { CopyContextModal } from "@/components/coach/CopyContextModal";
-import { Copy, Upload, Loader2 } from "lucide-react";
+import { getExportContextData, getExportContextText } from "@/lib/store";
+import { Copy, Loader2 } from "lucide-react";
 
 interface Props {
   athlete: Athlete;
   onSave: (updates: Partial<Athlete>) => void;
   onSaveProfile?: (profile: AthleteProfile) => void;
-  onPlansImported?: () => void;
 }
 
-async function uploadPlan(athleteId: string, planType: "training" | "meal" | "supplement", file: File): Promise<void> {
-  const text = await file.text();
-  let plan: unknown;
-  try {
-    plan = JSON.parse(text);
-  } catch {
-    throw new Error("Ungültiges JSON-Format");
-  }
-  const planWithId = (plan as Record<string, unknown>).athleteId
-    ? plan
-    : { ...(plan as Record<string, unknown>), athleteId };
-
-  const res = await fetch("/api/import-plan", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ planType, athleteId, plan: planWithId }),
-  });
-  if (!res.ok) {
-    const data = await res.json().catch(() => ({}));
-    if (data.issues?.length) {
-      throw new Error(`Validierungsfehler:\n${(data.issues as string[]).join("\n")}`);
-    }
-    throw new Error(data.error ?? "Import fehlgeschlagen");
-  }
-}
-
-function PlanUploadButton({
-  label,
-  planType,
-  athleteId,
-  onSuccess,
-}: {
-  label: string;
-  planType: "training" | "meal" | "supplement";
-  athleteId: string;
-  onSuccess?: () => void;
-}) {
-  const inputRef = useRef<HTMLInputElement>(null);
-  const [loading, setLoading] = useState(false);
-
-  async function handleFile(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setLoading(true);
-    try {
-      await uploadPlan(athleteId, planType, file);
-      showToast(`${label} erfolgreich hinzugefügt`, "success");
-      onSuccess?.();
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "Unbekannter Fehler";
-      showToast(msg, "error");
-    } finally {
-      setLoading(false);
-      if (inputRef.current) inputRef.current.value = "";
-    }
-  }
-
-  return (
-    <>
-      <input ref={inputRef} type="file" accept=".json" className="hidden" onChange={handleFile} />
-      <button
-        type="button"
-        disabled={loading}
-        onClick={() => inputRef.current?.click()}
-        className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#141d2e] border border-[#1e2d42] text-xs text-[#8fa3c0] hover:border-[#3b82f6]/40 hover:text-[#60a5fa] transition-colors disabled:opacity-50"
-      >
-        {loading ? <Loader2 size={13} className="animate-spin" /> : <Upload size={13} />}
-        {label}
-      </button>
-    </>
-  );
-}
-
-const SHOW_CLAUDE_PLAN_IMPORT = true;
-
-export function AthleteProfileEditor({ athlete, onSave, onSaveProfile, onPlansImported }: Props) {
+export function AthleteProfileEditor({ athlete, onSave, onSaveProfile }: Props) {
   const [copyingContext, setCopyingContext] = useState(false);
   const [fallbackText, setFallbackText] = useState<string | null>(null);
 
@@ -97,9 +22,7 @@ export function AthleteProfileEditor({ athlete, onSave, onSaveProfile, onPlansIm
     setCopyingContext(true);
     let text: string;
     try {
-      const res = await fetch(`/api/export-plan-context?athleteId=${encodeURIComponent(athlete.id)}`);
-      if (!res.ok) throw new Error("Export fehlgeschlagen");
-      ({ text } = await res.json());
+      text = getExportContextText(athlete.id, await getExportContextData(athlete.id));
     } catch {
       showToast("Export fehlgeschlagen", "error");
       setCopyingContext(false);
@@ -151,46 +74,24 @@ export function AthleteProfileEditor({ athlete, onSave, onSaveProfile, onPlansIm
           </button>
         </div>
 
-        {/* Claude context export + plan import */}
-        {SHOW_CLAUDE_PLAN_IMPORT && (
-          <div className="p-4 rounded-2xl bg-[#141d2e] border border-[#1e2d42] flex flex-col gap-3">
-            <div>
-              <p className="text-sm font-medium text-[#f0f4ff]">Pläne mit Claude erstellen</p>
-              <p className="text-xs text-[#5a7090] mt-0.5">
-                Kontext kopieren, in Claude einfügen, JSON-Plan generieren lassen und hier importieren.
-              </p>
-            </div>
-            <button
-              type="button"
-              disabled={copyingContext}
-              onClick={handleCopyContext}
-              className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#1d4ed8]/10 border border-[#3b82f6]/30 text-xs text-[#60a5fa] hover:bg-[#1d4ed8]/20 transition-colors disabled:opacity-50 self-start"
-            >
-              {copyingContext ? <Loader2 size={13} className="animate-spin" /> : <Copy size={13} />}
-              Kontext für Claude kopieren
-            </button>
-            <div className="flex flex-wrap gap-2">
-              <PlanUploadButton
-                label="Ernährungsplan hinzufügen"
-                planType="meal"
-                athleteId={athlete.id}
-                onSuccess={onPlansImported}
-              />
-              <PlanUploadButton
-                label="Trainingsplan hinzufügen"
-                planType="training"
-                athleteId={athlete.id}
-                onSuccess={onPlansImported}
-              />
-              <PlanUploadButton
-                label="Supplementplan hinzufügen"
-                planType="supplement"
-                athleteId={athlete.id}
-                onSuccess={onPlansImported}
-              />
-            </div>
+        {/* Claude context export (the plan import is in the tab "Pläne") */}
+        <div className="p-4 rounded-2xl bg-[#141d2e] border border-[#1e2d42] flex flex-col gap-3">
+          <div>
+            <p className="text-sm font-medium text-[#f0f4ff]">Pläne mit Claude erstellen</p>
+            <p className="text-xs text-[#5a7090] mt-0.5">
+              Kontext kopieren, in Claude einfügen, JSON-Plan generieren lassen und im Tab „Pläne“ importieren.
+            </p>
           </div>
-        )}
+          <button
+            type="button"
+            disabled={copyingContext}
+            onClick={handleCopyContext}
+            className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#1d4ed8]/10 border border-[#3b82f6]/30 text-xs text-[#60a5fa] hover:bg-[#1d4ed8]/20 transition-colors disabled:opacity-50 self-start"
+          >
+            {copyingContext ? <Loader2 size={13} className="animate-spin" /> : <Copy size={13} />}
+            Kontext für Claude kopieren
+          </button>
+        </div>
 
         <AthleteStammdatenForm athlete={athlete} mode="coach" onSave={onSave} onSaveProfile={onSaveProfile} />
       </div>

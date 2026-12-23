@@ -1,4 +1,5 @@
 "use client";
+import { useSearchParams } from "next/navigation";
 import { useState, useEffect, useCallback } from "react";
 import { FoodItem, ExerciseDBItem, SupplementDBItem } from "@/types";
 import { foodItems as baseFoodItems } from "@/data/foodItems";
@@ -1022,7 +1023,8 @@ const TABS: { id: Tab; label: string }[] = [
 ];
 
 export function DatabaseTabs() {
-  const [activeTab, setActiveTab] = useState<Tab>("food");
+  const requested = useSearchParams().get("tab");
+  const [activeTab, setActiveTab] = useState<Tab>(TABS.find((t) => t.id === requested)?.id ?? "food");
 
   return (
     <div className="flex flex-col gap-4">

@@ -1,10 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createSupabaseAdmin } from "@/lib/supabase-server";
+import { getRequestAuth, FORBIDDEN } from "@/lib/route-auth";
 
 export async function DELETE(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
+  if (!(await getRequestAuth(request)).isCoach) return FORBIDDEN();
+
   const { id } = await params;
   const type = request.nextUrl.searchParams.get("type");
   const supabase = createSupabaseAdmin();

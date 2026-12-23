@@ -746,10 +746,11 @@ export interface AuthState {
 }
 
 export interface WeekAnalysis {
-  currentWeekAvg: number;
-  previousWeekAvg: number;
-  changeKg: number;
-  changePercent: number;
+  /** null = not enough data */
+  currentWeekAvg: number | null;
+  previousWeekAvg: number | null;
+  changeKg: number | null;
+  changePercent: number | null;
   trend: "rising" | "falling" | "stable";
 }
 

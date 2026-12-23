@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { getRequestAuth, UNAUTHORIZED } from "@/lib/route-auth";
 
 interface OffProduct {
   product_name?: string;
@@ -105,8 +106,12 @@ function mapProduct(p: OffProduct): ExternalFoodResult | null {
 // 24-hour in-memory cache keyed by lowercase search term
 const cache = new Map<string, { results: ExternalFoodResult[]; expiresAt: number }>();
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+const CACHE_MAX_ENTRIES = 200;
 
 export async function GET(request: NextRequest) {
+  const { isCoach, athleteId } = await getRequestAuth(request);
+  if (!isCoach && !athleteId) return UNAUTHORIZED();
+
   const q = request.nextUrl.searchParams.get("q")?.trim() ?? "";
   if (q.length < 2) return NextResponse.json({ results: [] });
 
@@ -140,6 +145,9 @@ export async function GET(request: NextRequest) {
       .filter((r): r is ExternalFoodResult => r !== null)
       .slice(0, 15);
 
+    cache.delete(key);
+    // A Map iterates in insertion order: the first key is the oldest.
+    if (cache.size >= CACHE_MAX_ENTRIES) cache.delete(cache.keys().next().value!);
     cache.set(key, { results, expiresAt: Date.now() + CACHE_TTL_MS });
     return NextResponse.json({ results });
   } catch (err) {

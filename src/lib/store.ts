@@ -1,16 +1,14 @@
 "use client";
-import { athletes as initialAthletes } from "@/data/athletes";
 import { foodItems as baseFoodItems } from "@/data/foodItems";
 import {
   Athlete, AthleteProfile, LegalConsent, DailyCheckIn, WeeklyCheckIn,
-  WeeklyAdjustment, TrainingLog, TrainingExerciseLog, CalorieTrackerDay,
+  TrainingLog, TrainingExerciseLog, CalorieTrackerDay,
   FoodItem, SupplementDBItem, ExerciseDBItem, GoalType,
   DEFAULT_DAILY_CHECK_CONFIG, LoginHelpRequest, VideoFeedback,
   PlanChangeRequest, TrainingPlan, MealPlan, SupplementPlan, SeasonPlan, MaintenanceMode,
-  OnboardingCode, ExerciseVariant, AthleteDataExport, AthleteExportOptions, AthleteExportJson,
+  OnboardingCode, ExerciseVariant, WeeklyCheckConfig, AthleteDataExport, AthleteExportOptions, AthleteExportJson,
 } from "@/types";
-import { TrainingPlanSchema, MealPlanSchema, SupplementPlanSchema } from "@/lib/planSchemas";
-import { getCheckInWeekStart } from "@/lib/utils";
+import { getCheckInWeekStart, todayISO } from "@/lib/utils";
 
 const AUTH_KEY = "processLab_auth";
 const CHECK_IN_DONE_KEY = "processLab_checkInDone";
@@ -25,17 +23,18 @@ function rowToAthlete(row: any): Athlete {
   const introVideoSeen: boolean = rawProfile?.__ivs === true;
   const isNewSignup: boolean | undefined = rawProfile?.__ns === true ? true : undefined;
   const seenToolIntros: string[] = rawProfile?.__sti ?? [];
+  const weeklyCheckConfig: WeeklyCheckConfig | undefined = rawProfile?.__wcc ?? undefined;
   let profile: AthleteProfile | undefined;
   if (rawProfile) {
-    // eslint-disable-next-line @typescript-eslint/no-unused-vars
-    const { __lc, __ivs, __ns, __sti, ...rest } = rawProfile;
-    profile = Object.keys(rest).length ? (rest as AthleteProfile) : undefined;
+    // "__" keys are hidden flags, not part of the visible profile.
+    const visible = Object.entries(rawProfile).filter(([k]) => !k.startsWith("__"));
+    profile = visible.length ? (Object.fromEntries(visible) as AthleteProfile) : undefined;
   }
   return {
     id: row.id,
     name: row.name,
     email: row.email ?? undefined,
-    pin: row.pin,
+    pin: row.pin ?? "",
     athleteNumber: row.athlete_number ?? undefined,
     avatarInitials: row.avatar_initials ?? "",
     onboardingCompleted: row.onboarding_completed ?? false,
@@ -67,6 +66,7 @@ function rowToAthlete(row: any): Athlete {
     checkInDone: row.check_in_done ?? {},
     exerciseVariants: Array.isArray(row.exercise_variants) ? row.exercise_variants : [],
     dailyCheckConfig: row.daily_check_config ?? { ...DEFAULT_DAILY_CHECK_CONFIG },
+    weeklyCheckConfig,
     coachNote: row.coach_note ?? "",
     visibleNote: row.visible_note ?? "",
     dailyCheckIns: row.daily_check_ins ?? [],
@@ -81,68 +81,10 @@ function rowToAthlete(row: any): Athlete {
     supplementPlans: (row.supplement_plans?.length ? row.supplement_plans : null) ?? (row.supplement_plan ? [row.supplement_plan] : []),
     seasonPlan: row.season_plan ?? undefined,
     notes: row.notes ?? [],
-    joinedAt: row.joined_at ?? new Date().toISOString().split("T")[0],
+    joinedAt: row.joined_at ?? todayISO(),
     weeklyTrendTargetPercent: row.weekly_trend_target_percent ?? undefined,
     planBearbeitungErlaubt: row.plan_bearbeitung_erlaubt ?? false,
     planChangeRequests: row.plan_change_requests ?? [],
-  };
-}
-
-function athleteToRow(a: Athlete): Record<string, unknown> {
-  const profileWithLegal = {
-    ...(a.profile ?? {}),
-    ...(a.legalConsent ? { __lc: a.legalConsent } : {}),
-    ...(a.introVideoSeen ? { __ivs: true } : {}),
-    ...(a.isNewSignup ? { __ns: true } : {}),
-  };
-  const profileOrNull = Object.keys(profileWithLegal).length ? profileWithLegal : null;
-  return {
-    id: a.id,
-    name: a.name,
-    email: a.email ?? null,
-    pin: a.pin,
-    athlete_number: a.athleteNumber ?? null,
-    avatar_initials: a.avatarInitials ?? null,
-    onboarding_completed: a.onboardingCompleted ?? false,
-    profile: profileOrNull,
-    profile_image: a.profileImage ?? null,
-    start_weight: a.startWeight ?? null,
-    current_weight: a.currentWeight ?? null,
-    target_weight: a.targetWeight ?? null,
-    goal_type: a.goalType ?? null,
-    goal_text: a.goalText ?? null,
-    check_in_day: a.checkInDay ?? 1,
-    start_date: a.startDate ?? null,
-    competition_date: a.competitionDate ?? null,
-    ziel_beschreibung: a.zielBeschreibung ?? null,
-    experience_level: a.experienceLevel ?? null,
-    training_history: a.trainingHistory ?? null,
-    injuries: a.injuries ?? null,
-    special_notes: a.specialNotes ?? null,
-    tracking_device: a.trackingDevice ?? null,
-    tracking_device_custom: a.trackingDeviceCustom ?? null,
-    street: a.street ?? null,
-    zip_code: a.zipCode ?? null,
-    city: a.city ?? null,
-    is_hidden: a.isHidden ?? null,
-    exercise_variants: a.exerciseVariants ?? [],
-    daily_check_config: a.dailyCheckConfig ?? null,
-    coach_note: a.coachNote ?? "",
-    visible_note: a.visibleNote ?? "",
-    daily_check_ins: a.dailyCheckIns ?? [],
-    weekly_check_ins: a.weeklyCheckIns ?? [],
-    weekly_adjustments: a.weeklyAdjustments ?? [],
-    training_logs: a.trainingLogs ?? [],
-    calorie_tracker_days: a.calorieTrackerDays ?? [],
-    meal_plans: a.mealPlans ?? [],
-    training_plan: a.trainingPlan ?? null,
-    supplement_plan: a.supplementPlan ?? null,
-    season_plan: a.seasonPlan ?? null,
-    notes: a.notes ?? [],
-    joined_at: a.joinedAt ?? null,
-    weekly_trend_target_percent: a.weeklyTrendTargetPercent ?? null,
-    plan_bearbeitung_erlaubt: a.planBearbeitungErlaubt ?? false,
-    plan_change_requests: a.planChangeRequests ?? [],
   };
 }
 
@@ -256,13 +198,43 @@ export function clearAuth() {
 
 // ─── Internal fetch helper ────────────────────────────────────────────────────
 
-async function api<T = unknown>(path: string, opts?: RequestInit): Promise<T> {
-  const res = await fetch(path, opts);
-  if (!res.ok) {
-    const msg = await res.text().catch(() => `HTTP ${res.status}`);
-    throw new Error(msg);
+/** Keeps one promise per list: parallel callers share it, failures and writes drop it. */
+function cached<T>(load: () => Promise<T>) {
+  let promise: Promise<T> | null = null;
+  const clear = () => { promise = null; };
+  const get = () => {
+    if (!promise) {
+      const p = load();
+      promise = p;
+      p.catch(() => { if (promise === p) promise = null; });
+    }
+    return promise;
+  };
+  return { get, clear };
+}
+
+/** Called before and after every write, so no later read reuses an older request. */
+function invalidate(path: string) {
+  if (path.startsWith("/api/databases") || path.startsWith("/api/food")) {
+    for (const c of [customFoodsCache, deactivatedFoodsCache, supplementCache, exerciseCache]) c.clear();
+  } else {
+    athletesInFlight = null;
   }
-  return res.json() as Promise<T>;
+}
+
+async function api<T = unknown>(path: string, opts?: RequestInit): Promise<T> {
+  const write = !!opts?.method && opts.method !== "GET";
+  if (write) invalidate(path);
+  try {
+    const res = await fetch(path, opts);
+    if (!res.ok) {
+      const msg = await res.text().catch(() => `HTTP ${res.status}`);
+      throw new Error(msg);
+    }
+    return (await res.json()) as T;
+  } finally {
+    if (write) invalidate(path);
+  }
 }
 
 function jsonOpts(method: string, body: unknown): RequestInit {
@@ -275,26 +247,52 @@ function jsonOpts(method: string, body: unknown): RequestInit {
 
 // ─── Athletes ─────────────────────────────────────────────────────────────────
 
-export async function loadAthletes(): Promise<Athlete[]> {
+let athletesInFlight: Promise<Athlete[]> | null = null;
+
+async function fetchAthletes(path: string): Promise<Athlete[]> {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const rows = await api<any[]>("/api/athletes");
+  const rows = await api<any[]>(path);
   return rows.map(rowToAthlete);
 }
 
-export async function addAthlete(athlete: Athlete): Promise<Athlete[]> {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const rows = await api<any[]>("/api/athletes", jsonOpts("POST", athleteToRow(athlete)));
-  return rows.map(rowToAthlete);
+/** Parallel calls share one request. */
+export function loadAthletes(): Promise<Athlete[]> {
+  if (!athletesInFlight) {
+    const p = fetchAthletes("/api/athletes").finally(() => {
+      if (athletesInFlight === p) athletesInFlight = null;
+    });
+    athletesInFlight = p;
+  }
+  return athletesInFlight;
+}
+
+/** Coach overview: plans, logs and images are left empty. Use getAthlete before showing or writing those. */
+export function loadAthleteList(): Promise<Athlete[]> {
+  return fetchAthletes("/api/athletes?view=list");
+}
+
+export async function getAthlete(id: string): Promise<Athlete> {
+  const [athlete] = await fetchAthletes(`/api/athletes/${id}`);
+  if (!athlete) throw new Error(`Athlete ${id} not found`);
+  return athlete;
+}
+
+/** Writes may return only the changed athlete; merge that into an existing list. */
+export function mergeAthletes(prev: Athlete[], updated: Athlete[]): Athlete[] {
+  const changed = new Map(updated.map((a) => [a.id, a]));
+  const merged = prev.map((a) => changed.get(a.id) ?? a);
+  const known = new Set(prev.map((a) => a.id));
+  return [...merged, ...updated.filter((a) => !known.has(a.id))];
 }
 
 export async function updateAthlete(id: string, updates: Partial<Athlete>): Promise<Athlete[]> {
   const row: Record<string, unknown> = {};
   if ("name" in updates) row.name = updates.name;
   if ("email" in updates) row.email = updates.email ?? null;
-  if ("pin" in updates) row.pin = updates.pin;
+  if (updates.pin) row.pin = updates.pin;
   if ("avatarInitials" in updates) row.avatar_initials = updates.avatarInitials ?? null;
   if ("onboardingCompleted" in updates) row.onboarding_completed = updates.onboardingCompleted;
-  if ("legalConsent" in updates || "profile" in updates || "isNewSignup" in updates) {
+  if ("legalConsent" in updates || "profile" in updates || "isNewSignup" in updates || "weeklyCheckConfig" in updates) {
     // Start from the raw column so hidden flags (__ivs, __sti, …) survive.
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const current = (await api<any[]>(`/api/athletes/${id}`))[0]?.profile ?? {};
@@ -308,6 +306,9 @@ export async function updateAthlete(id: string, updates: Partial<Athlete>): Prom
     }
     if ("isNewSignup" in updates) {
       if (updates.isNewSignup) merged.__ns = true; else delete merged.__ns;
+    }
+    if ("weeklyCheckConfig" in updates) {
+      if (updates.weeklyCheckConfig) merged.__wcc = updates.weeklyCheckConfig; else delete merged.__wcc;
     }
     row.profile = Object.keys(merged).length ? merged : null;
   }
@@ -358,7 +359,7 @@ export async function updateAthlete(id: string, updates: Partial<Athlete>): Prom
 }
 
 /**
- * The profile column also stores hidden flags (__lc, __ivs, __ns, __sti) that rowToAthlete strips.
+ * The profile column also stores hidden flags (__lc, __ivs, __ns, __sti, __wcc) that rowToAthlete strips.
  * Every profile write must start from the raw column, or it silently erases those flags.
  */
 async function patchRawProfile(
@@ -480,7 +481,7 @@ export async function registerAthlete(data: RegistrationData): Promise<Athlete> 
   };
   const result = await api<{ ok: boolean; athleteId: string }>("/api/register", jsonOpts("POST", payload));
   // Build a minimal Athlete object for immediate use; full data loaded on next loadAthletes()
-  const today = new Date().toISOString().split("T")[0];
+  const today = todayISO();
   return {
     id: result.athleteId,
     name: data.name.trim(),
@@ -522,39 +523,32 @@ export async function updateAthleteCredentials(
   athleteId: string,
   updates: { name?: string; email?: string; pin?: string }
 ): Promise<Athlete[]> {
-  const a = await getAthlete(athleteId);
-  const newName = updates.name?.trim() ?? a.name;
-  const newEmail = updates.email?.toLowerCase().trim() ?? a.email ?? "";
-  const newPin = updates.pin?.trim() ?? a.pin;
-  const newInitials = newName.split(/\s+/).map((w) => w[0]?.toUpperCase() ?? "").slice(0, 2).join("");
-  const updatedProfile = a.profile
-    ? { ...a.profile, personal: { ...a.profile.personal, email: newEmail || undefined } }
-    : undefined;
-  const profileWithLegal = a.legalConsent
-    ? { ...(updatedProfile ?? {}), __lc: a.legalConsent }
-    : (updatedProfile ?? null);
+  const row: Record<string, unknown> = { updated_at: new Date().toISOString() };
+  const name = updates.name?.trim();
+  if (name) {
+    row.name = name;
+    row.avatar_initials = getInitials(name);
+  }
+  const pin = updates.pin?.trim();
+  if (pin) row.pin = pin;
+  if (updates.email !== undefined) {
+    const email = updates.email.toLowerCase().trim();
+    row.email = email || null;
+    // Edit the raw profile so the hidden "__" flags survive.
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const [current] = await api<any[]>(`/api/athletes/${athleteId}`);
+    if (!current) throw new Error(`Athlete ${athleteId} not found`);
+    const raw = current.profile ?? {};
+    if (Object.keys(raw).some((k) => !k.startsWith("__"))) {
+      row.profile = { ...raw, personal: { ...raw.personal, email: email || undefined } };
+    }
+  }
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const rows = await api<any[]>(`/api/athletes/${athleteId}`, jsonOpts("PATCH", {
-    row: {
-      name: newName,
-      email: newEmail || null,
-      pin: newPin,
-      avatar_initials: updates.name ? newInitials : a.avatarInitials,
-      profile: profileWithLegal,
-      updated_at: new Date().toISOString(),
-    },
-  }));
+  const rows = await api<any[]>(`/api/athletes/${athleteId}`, jsonOpts("PATCH", { row }));
   return rows.map(rowToAthlete);
 }
 
 // ─── JSONB array mutation helpers ─────────────────────────────────────────────
-
-async function getAthlete(id: string): Promise<Athlete> {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const rows = await api<any[]>(`/api/athletes/${id}`);
-  if (!rows.length) throw new Error(`Athlete ${id} not found`);
-  return rowToAthlete(rows[0]);
-}
 
 type FreemealTotals = {
   calculatedTotalKcal: number;
@@ -567,7 +561,7 @@ function computeFreemealTotals(a: Athlete, checkIn: Omit<DailyCheckIn, "id" | "a
   if (checkIn.nutritionStatus !== "plan_followed_freemeal" || checkIn.freemealKcal == null) return undefined;
   const plan = checkIn.selectedMealPlanId
     ? (a.mealPlans ?? []).find((p) => p.id === checkIn.selectedMealPlanId)
-    : (a.mealPlans ?? []).find((p) => p.isActive);
+    : (a.mealPlans ?? []).find(isActivePlan);
   if (!plan) return undefined;
   const fixedMeals = plan.meals.filter((m) => !m.isFreeMeal);
   const base = fixedMeals.reduce(
@@ -591,6 +585,12 @@ function computeFreemealTotals(a: Athlete, checkIn: Omit<DailyCheckIn, "id" | "a
   };
 }
 
+/** current_weight follows the newest check-in that has a weight; 0/empty means "none". */
+function currentWeightPatch(sorted: DailyCheckIn[]): { current_weight?: number } {
+  const weight = [...sorted].reverse().find((c) => c.weight > 0)?.weight;
+  return weight ? { current_weight: weight } : {};
+}
+
 export async function addDailyCheckIn(
   athleteId: string,
   checkIn: Omit<DailyCheckIn, "id" | "athleteId">
@@ -598,12 +598,13 @@ export async function addDailyCheckIn(
   const a = await getAthlete(athleteId);
   const totals = computeFreemealTotals(a, checkIn);
   const enriched = totals != null ? { ...checkIn, ...totals } : checkIn;
-  const newCheckIn: DailyCheckIn = { ...enriched, id: `dc-${athleteId}-${Date.now()}`, athleteId };
+  const existingId = a.dailyCheckIns.find((c) => c.date === checkIn.date)?.id;
+  const newCheckIn: DailyCheckIn = { ...enriched, id: existingId ?? `dc-${athleteId}-${Date.now()}`, athleteId };
   const filtered = a.dailyCheckIns.filter((c) => c.date !== checkIn.date);
   const daily_check_ins = [...filtered, newCheckIn].sort((x, y) => x.date.localeCompare(y.date));
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const rows = await api<any[]>(`/api/athletes/${athleteId}`, jsonOpts("PATCH", {
-    row: { daily_check_ins, current_weight: checkIn.weight, updated_at: new Date().toISOString() },
+    row: { daily_check_ins, ...currentWeightPatch(daily_check_ins), updated_at: new Date().toISOString() },
   }));
   return rows.map(rowToAthlete);
 }
@@ -614,7 +615,11 @@ export async function addWeeklyCheckIn(
 ): Promise<Athlete[]> {
   const a = await getAthlete(athleteId);
   const weekStart = getCheckInWeekStart(checkIn.date, a.checkInDay);
-  const newCheckIn: WeeklyCheckIn = { ...checkIn, weekStart, id: `wc-${athleteId}-${Date.now()}`, athleteId };
+  // Re-submitting a week keeps its id (video feedbacks link to it) and its photos.
+  const existing = a.weeklyCheckIns.find((c) => c.weekStart === weekStart);
+  const newCheckIn: WeeklyCheckIn = {
+    ...existing, ...checkIn, weekStart, id: existing?.id ?? `wc-${athleteId}-${Date.now()}`, athleteId,
+  };
   const filtered = a.weeklyCheckIns.filter((c) => c.weekStart !== weekStart);
   const weekly_check_ins = [...filtered, newCheckIn];
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -635,10 +640,9 @@ export async function updateDailyCheckIn(
   const daily_check_ins = a.dailyCheckIns.map((c) =>
     c.id === checkInId ? { ...enriched, id: checkInId, athleteId } : c
   ).sort((x, y) => x.date.localeCompare(y.date));
-  const latest = daily_check_ins.at(-1);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const rows = await api<any[]>(`/api/athletes/${athleteId}`, jsonOpts("PATCH", {
-    row: { daily_check_ins, ...(latest ? { current_weight: latest.weight } : {}), updated_at: new Date().toISOString() },
+    row: { daily_check_ins, ...currentWeightPatch(daily_check_ins), updated_at: new Date().toISOString() },
   }));
   return rows.map(rowToAthlete);
 }
@@ -650,7 +654,12 @@ export async function updateWeeklyCheckIn(
 ): Promise<Athlete[]> {
   const a = await getAthlete(athleteId);
   const weekly_check_ins = a.weeklyCheckIns.map((c) =>
-    c.id === checkInId ? { ...data, id: checkInId, athleteId } : c
+    c.id === checkInId
+      ? {
+          ...c, ...data, id: checkInId, athleteId, weekStart: c.weekStart,
+          photos: data.photos ?? c.photos, progressImages: data.progressImages ?? c.progressImages,
+        }
+      : c
   );
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const rows = await api<any[]>(`/api/athletes/${athleteId}`, jsonOpts("PATCH", {
@@ -667,10 +676,9 @@ export async function deleteDailyCheckIn(
   const daily_check_ins = a.dailyCheckIns
     .filter((c) => c.id !== checkInId)
     .sort((x, y) => x.date.localeCompare(y.date));
-  const latest = daily_check_ins.at(-1);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const rows = await api<any[]>(`/api/athletes/${athleteId}`, jsonOpts("PATCH", {
-    row: { daily_check_ins, ...(latest ? { current_weight: latest.weight } : {}), updated_at: new Date().toISOString() },
+    row: { daily_check_ins, ...currentWeightPatch(daily_check_ins), updated_at: new Date().toISOString() },
   }));
   return rows.map(rowToAthlete);
 }
@@ -688,35 +696,6 @@ export async function deleteWeeklyCheckIn(
   return rows.map(rowToAthlete);
 }
 
-export async function addWeeklyAdjustment(
-  athleteId: string,
-  adj: Omit<WeeklyAdjustment, "id" | "athleteId" | "createdAt">
-): Promise<Athlete[]> {
-  const a = await getAthlete(athleteId);
-  const newAdj: WeeklyAdjustment = {
-    ...adj,
-    id: `wa-${athleteId}-${Date.now()}`,
-    athleteId,
-    createdAt: new Date().toISOString(),
-  };
-  const weekly_adjustments = [...(a.weeklyAdjustments ?? []), newAdj];
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const rows = await api<any[]>(`/api/athletes/${athleteId}`, jsonOpts("PATCH", {
-    row: { weekly_adjustments, updated_at: new Date().toISOString() },
-  }));
-  return rows.map(rowToAthlete);
-}
-
-export async function deleteWeeklyAdjustment(athleteId: string, adjId: string): Promise<Athlete[]> {
-  const a = await getAthlete(athleteId);
-  const weekly_adjustments = (a.weeklyAdjustments ?? []).filter((w) => w.id !== adjId);
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const rows = await api<any[]>(`/api/athletes/${athleteId}`, jsonOpts("PATCH", {
-    row: { weekly_adjustments, updated_at: new Date().toISOString() },
-  }));
-  return rows.map(rowToAthlete);
-}
-
 export async function saveCalorieTrackerDay(
   athleteId: string,
   day: Omit<CalorieTrackerDay, "id" | "athleteId">
@@ -724,7 +703,8 @@ export async function saveCalorieTrackerDay(
   const a = await getAthlete(athleteId);
   const newDay: CalorieTrackerDay = { ...day, id: `ct-${athleteId}-${day.date}`, athleteId };
   const filtered = (a.calorieTrackerDays ?? []).filter((d) => d.date !== day.date);
-  const calorie_tracker_days = [...filtered, newDay].sort((x, y) => x.date.localeCompare(y.date));
+  const calorie_tracker_days = (day.meals.length ? [...filtered, newDay] : filtered)
+    .sort((x, y) => x.date.localeCompare(y.date));
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const rows = await api<any[]>(`/api/athletes/${athleteId}`, jsonOpts("PATCH", {
     row: { calorie_tracker_days, updated_at: new Date().toISOString() },
@@ -793,9 +773,19 @@ export async function createPlanChangeRequest(
   }));
 }
 
-export async function getPendingPlanChangeRequests(athleteId: string): Promise<PlanChangeRequest[]> {
-  const a = await getAthlete(athleteId);
-  return (a.planChangeRequests ?? []).filter((r) => r.status === "pending");
+// A plan without isActive counts as active.
+const isActivePlan = (p: { isActive?: boolean }) => p.isActive !== false;
+
+/** Replaces the plan with the same id (keeping its active state) or appends it. */
+function replaceKeepingStatus<T extends { id: string; isActive?: boolean }>(plans: T[], next: T): T[] {
+  return plans.some((p) => p.id === next.id)
+    ? plans.map((p) => (p.id === next.id ? { ...next, isActive: p.isActive } : p))
+    : [...plans, next];
+}
+
+/** Plan for the single legacy column (training_plan / supplement_plan): preferred if active, else an active one. */
+function legacyPlan<T extends { id: string; isActive?: boolean }>(plans: T[], preferId?: string): T | undefined {
+  return plans.find((p) => p.id === preferId && isActivePlan(p)) ?? plans.find(isActivePlan) ?? plans[0];
 }
 
 export async function approvePlanChangeRequest(athleteId: string, requestId: string): Promise<Athlete[]> {
@@ -807,14 +797,14 @@ export async function approvePlanChangeRequest(athleteId: string, requestId: str
   );
   const row: Record<string, unknown> = { plan_change_requests, updated_at: new Date().toISOString() };
   if (request.planType === "training") {
-    row.training_plan = request.proposedPlan;
+    const plans = replaceKeepingStatus(
+      a.trainingPlans ?? (a.trainingPlan ? [a.trainingPlan] : []),
+      request.proposedPlan as TrainingPlan,
+    );
+    row.training_plans = plans;
+    row.training_plan = legacyPlan(plans, a.trainingPlan?.id);
   } else {
-    const currentPlans = a.mealPlans ?? [];
-    const proposed = request.proposedPlan as MealPlan;
-    const exists = currentPlans.some((p) => p.id === proposed.id);
-    row.meal_plans = exists
-      ? currentPlans.map((p) => p.id === proposed.id ? proposed : p)
-      : [...currentPlans, proposed];
+    row.meal_plans = replaceKeepingStatus(a.mealPlans ?? [], request.proposedPlan as MealPlan);
   }
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const rows = await api<any[]>(`/api/athletes/${athleteId}`, jsonOpts("PATCH", { row }));
@@ -835,14 +825,17 @@ export async function rejectPlanChangeRequest(athleteId: string, requestId: stri
 
 // ─── Food Database ────────────────────────────────────────────────────────────
 
-export async function loadCustomFoods(): Promise<FoodItem[]> {
+const customFoodsCache = cached(async () =>
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const rows = await api<any[]>("/api/databases/custom-foods");
-  return rows.map(rowToFoodItem);
+  (await api<any[]>("/api/databases/custom-foods")).map(rowToFoodItem));
+const deactivatedFoodsCache = cached(() => api<string[]>("/api/databases/deactivated-foods"));
+
+export async function loadCustomFoods(): Promise<FoodItem[]> {
+  return [...await customFoodsCache.get()];
 }
 
 export async function loadDeactivatedFoods(): Promise<string[]> {
-  return api<string[]>("/api/databases/deactivated-foods");
+  return [...await deactivatedFoodsCache.get()];
 }
 
 export async function getAllFoodItems(): Promise<FoodItem[]> {
@@ -872,20 +865,22 @@ export async function updateCustomFood(id: string, updates: Partial<FoodItem>): 
 }
 
 export async function deleteCustomFood(id: string): Promise<FoodItem[]> {
-  const res = await fetch(`/api/food/${encodeURIComponent(id)}?type=custom`, { method: "DELETE" });
+  const path = `/api/food/${encodeURIComponent(id)}?type=custom`;
+  const res = await fetch(path, { method: "DELETE" });
+  invalidate(path);
   if (!res.ok) {
     const data = await res.json().catch(() => ({}));
     throw new Error(data.error ?? "Delete failed");
   }
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const rows = await api<any[]>("/api/databases/custom-foods");
-  return rows.map(rowToFoodItem);
+  return loadCustomFoods();
 }
 
 export async function deleteBaseFoodItem(id: string): Promise<string[]> {
   const hidden = await loadDeactivatedFoods();
   if (hidden.includes(id)) return hidden;
-  const res = await fetch(`/api/food/${encodeURIComponent(id)}?type=base`, { method: "DELETE" });
+  const path = `/api/food/${encodeURIComponent(id)}?type=base`;
+  const res = await fetch(path, { method: "DELETE" });
+  invalidate(path);
   if (!res.ok) {
     const data = await res.json().catch(() => ({}));
     throw new Error(data.error ?? "Deactivate failed");
@@ -893,34 +888,14 @@ export async function deleteBaseFoodItem(id: string): Promise<string[]> {
   return [...hidden, id];
 }
 
-export async function toggleFoodActive(
-  id: string,
-  isCustom: boolean
-): Promise<{ deactivated: string[]; customFoods: FoodItem[] }> {
-  if (isCustom) {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const rows = await api<any[]>("/api/databases/custom-foods");
-    const current = rows.map(rowToFoodItem).find((f) => f.id === id);
-    const newActive = !(current?.isActive ?? true);
-    await api(`/api/databases/custom-foods/${encodeURIComponent(id)}`, jsonOpts("PATCH", { isActive: newActive }));
-  } else {
-    const hidden = await loadDeactivatedFoods();
-    if (hidden.includes(id)) {
-      await api("/api/databases/deactivated-foods", jsonOpts("DELETE", { foodId: id }));
-    } else {
-      await api("/api/databases/deactivated-foods", jsonOpts("POST", { foodId: id }));
-    }
-  }
-  const [deactivated, customFoods] = await Promise.all([loadDeactivatedFoods(), loadCustomFoods()]);
-  return { deactivated, customFoods };
-}
-
 // ─── Supplement Database ──────────────────────────────────────────────────────
 
-export async function loadSupplementDB(): Promise<SupplementDBItem[]> {
+const supplementCache = cached(async () =>
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const rows = await api<any[]>("/api/databases/supplements");
-  return rows.map(rowToSupplement);
+  (await api<any[]>("/api/databases/supplements")).map(rowToSupplement));
+
+export async function loadSupplementDB(): Promise<SupplementDBItem[]> {
+  return [...await supplementCache.get()];
 }
 
 export async function addSupplementDBItem(
@@ -948,10 +923,12 @@ export async function deleteSupplementDBItem(id: string): Promise<SupplementDBIt
 
 // ─── Exercise Database ────────────────────────────────────────────────────────
 
-export async function loadExerciseDB(): Promise<ExerciseDBItem[]> {
+const exerciseCache = cached(async () =>
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const rows = await api<any[]>("/api/databases/exercises");
-  return rows.map(rowToExercise);
+  (await api<any[]>("/api/databases/exercises")).map(rowToExercise));
+
+export async function loadExerciseDB(): Promise<ExerciseDBItem[]> {
+  return [...await exerciseCache.get()];
 }
 
 export async function addExerciseDBItem(
@@ -1042,16 +1019,6 @@ export async function loadVideoFeedbacks(athleteId?: string): Promise<VideoFeedb
   return rows.map(rowToVideoFeedback);
 }
 
-export async function loadVideoFeedbacksByCategory(
-  athleteId: string,
-  category: VideoFeedback["category"]
-): Promise<VideoFeedback[]> {
-  const url = `/api/video-feedbacks?athleteId=${encodeURIComponent(athleteId)}&category=${encodeURIComponent(category)}`;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const rows = await api<any[]>(url);
-  return rows.map(rowToVideoFeedback);
-}
-
 export async function addVideoFeedback(data: Omit<VideoFeedback, "id" | "createdAt">): Promise<VideoFeedback[]> {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const rows = await api<any[]>("/api/video-feedbacks", jsonOpts("POST", data));
@@ -1077,40 +1044,6 @@ export async function linkVideoFeedbackToExercises(
   }));
 }
 
-// ─── Check-In & Training Counters ─────────────────────────────────────────────
-
-export function getOpenCheckInCounts(
-  athlete: Athlete,
-  asOfDate: string
-): { daily: number; weekly: number } {
-  const windowStart = athlete.startDate ?? athlete.joinedAt;
-
-  const submittedDailyDates = new Set(athlete.dailyCheckIns.map((c) => c.date));
-  let daily = 0;
-  const dayIter = new Date(windowStart < asOfDate ? windowStart : asOfDate);
-  const dayEnd = new Date(asOfDate);
-  while (dayIter <= dayEnd) {
-    if (!submittedDailyDates.has(dayIter.toISOString().split("T")[0])) daily++;
-    dayIter.setDate(dayIter.getDate() + 1);
-  }
-
-  const submittedWeekStarts = new Set(athlete.weeklyCheckIns.map((c) => c.weekStart));
-  let weekly = 0;
-  const toMonday = (d: Date) => {
-    const copy = new Date(d);
-    copy.setDate(copy.getDate() - ((copy.getDay() + 6) % 7));
-    return copy;
-  };
-  const weekIter = toMonday(new Date(windowStart < asOfDate ? windowStart : asOfDate));
-  const weekEnd = toMonday(new Date(asOfDate));
-  while (weekIter <= weekEnd) {
-    if (!submittedWeekStarts.has(weekIter.toISOString().split("T")[0])) weekly++;
-    weekIter.setDate(weekIter.getDate() + 7);
-  }
-
-  return { daily, weekly };
-}
-
 export async function updateAthleteProfile(
   athleteId: string,
   profile: import("@/types").AthleteProfile
@@ -1120,70 +1053,34 @@ export async function updateAthleteProfile(
 
 // ─── Multi-plan helpers ───────────────────────────────────────────────────────
 
-export async function addImportedTrainingPlan(athleteId: string, plan: TrainingPlan): Promise<Athlete[]> {
-  TrainingPlanSchema.parse(plan);
-  const a = await getAthlete(athleteId);
-  const existing = a.trainingPlans ?? (a.trainingPlan ? [a.trainingPlan] : []);
-  const withoutSameId = existing.filter((p) => p.id !== plan.id);
-  const training_plans = [...withoutSameId, plan];
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const rows = await api<any[]>(`/api/athletes/${athleteId}`, jsonOpts("PATCH", {
-    row: { training_plan: plan, training_plans, updated_at: new Date().toISOString() },
-  }));
-  return rows.map(rowToAthlete);
-}
-
-export async function addImportedMealPlan(athleteId: string, plan: MealPlan): Promise<Athlete[]> {
-  MealPlanSchema.parse(plan);
-  const a = await getAthlete(athleteId);
-  const existing = a.mealPlans ?? [];
-  const withoutSameId = existing.filter((p) => p.id !== plan.id);
-  const meal_plans = [...withoutSameId, plan];
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const rows = await api<any[]>(`/api/athletes/${athleteId}`, jsonOpts("PATCH", {
-    row: { meal_plans, updated_at: new Date().toISOString() },
-  }));
-  return rows.map(rowToAthlete);
-}
-
-export async function addImportedSupplementPlan(athleteId: string, plan: SupplementPlan): Promise<Athlete[]> {
-  SupplementPlanSchema.parse(plan);
-  const a = await getAthlete(athleteId);
-  const existing = a.supplementPlans ?? (a.supplementPlan ? [a.supplementPlan] : []);
-  const withoutSameId = existing.filter((p) => p.id !== plan.id);
-  const supplement_plans = [...withoutSameId, plan];
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const rows = await api<any[]>(`/api/athletes/${athleteId}`, jsonOpts("PATCH", {
-    row: { supplement_plan: plan, supplement_plans, updated_at: new Date().toISOString() },
-  }));
-  return rows.map(rowToAthlete);
-}
-
 // ─── Plan entry helpers (write + setActive) ───────────────────────────────────
 
-async function writeTrainingPlans(athleteId: string, plans: TrainingPlan[], activePlan: TrainingPlan): Promise<void> {
-  await api(`/api/athletes/${athleteId}`, jsonOpts("PATCH", {
-    row: { training_plan: activePlan, training_plans: plans, updated_at: new Date().toISOString() },
+async function writeTrainingPlans(athleteId: string, plans: TrainingPlan[], activePlan: TrainingPlan | undefined): Promise<Athlete[]> {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const rows = await api<any[]>(`/api/athletes/${athleteId}`, jsonOpts("PATCH", {
+    row: { training_plan: activePlan ?? null, training_plans: plans, updated_at: new Date().toISOString() },
   }));
+  return rows.map(rowToAthlete);
 }
 
-async function writeSupplementPlans(athleteId: string, plans: SupplementPlan[], activePlan: SupplementPlan): Promise<void> {
-  await api(`/api/athletes/${athleteId}`, jsonOpts("PATCH", {
-    row: { supplement_plan: activePlan, supplement_plans: plans, updated_at: new Date().toISOString() },
+async function writeSupplementPlans(athleteId: string, plans: SupplementPlan[], activePlan: SupplementPlan | undefined): Promise<Athlete[]> {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const rows = await api<any[]>(`/api/athletes/${athleteId}`, jsonOpts("PATCH", {
+    row: { supplement_plan: activePlan ?? null, supplement_plans: plans, updated_at: new Date().toISOString() },
   }));
+  return rows.map(rowToAthlete);
 }
 
 export async function saveTrainingPlanEntry(athleteId: string, plan: TrainingPlan): Promise<Athlete[]> {
+  const { TrainingPlanSchema } = await import("@/lib/planSchemas");
   TrainingPlanSchema.parse(plan);
   const a = await getAthlete(athleteId);
   const existing = a.trainingPlans ?? (a.trainingPlan ? [a.trainingPlan] : []);
-  const newPlan = { ...plan, isActive: true };
+  const newPlan = { ...plan, isActive: isActivePlan(plan) };
   const exists = existing.some((p) => p.id === plan.id);
-  const plans = exists
-    ? existing.map((p) => (p.id === plan.id ? newPlan : { ...p, isActive: false }))
-    : [...existing.map((p) => ({ ...p, isActive: false })), newPlan];
-  await writeTrainingPlans(athleteId, plans, newPlan);
-  return loadAthletes();
+  const plans = exists ? existing.map((p) => (p.id === plan.id ? newPlan : p)) : [...existing, newPlan];
+  // A new plan becomes the current one; editing keeps the current one.
+  return writeTrainingPlans(athleteId, plans, legacyPlan(plans, exists ? a.trainingPlan?.id : newPlan.id));
 }
 
 export async function setActiveTrainingPlan(athleteId: string, planId: string): Promise<Athlete[]> {
@@ -1192,8 +1089,7 @@ export async function setActiveTrainingPlan(athleteId: string, planId: string): 
   const activePlan = existing.find((p) => p.id === planId);
   if (!activePlan) throw new Error("Plan not found");
   const plans = existing.map((p) => ({ ...p, isActive: p.id === planId }));
-  await writeTrainingPlans(athleteId, plans, activePlan);
-  return loadAthletes();
+  return writeTrainingPlans(athleteId, plans, activePlan);
 }
 
 export async function setActiveMealPlan(athleteId: string, planId: string): Promise<Athlete[]> {
@@ -1209,16 +1105,15 @@ export async function setActiveMealPlan(athleteId: string, planId: string): Prom
 }
 
 export async function saveSupplementPlanEntry(athleteId: string, plan: SupplementPlan): Promise<Athlete[]> {
+  const { SupplementPlanSchema } = await import("@/lib/planSchemas");
   SupplementPlanSchema.parse(plan);
   const a = await getAthlete(athleteId);
   const existing = a.supplementPlans ?? (a.supplementPlan ? [a.supplementPlan] : []);
-  const newPlan = { ...plan, isActive: true };
+  const newPlan = { ...plan, isActive: isActivePlan(plan) };
   const exists = existing.some((p) => p.id === plan.id);
-  const plans = exists
-    ? existing.map((p) => (p.id === plan.id ? newPlan : { ...p, isActive: false }))
-    : [...existing.map((p) => ({ ...p, isActive: false })), newPlan];
-  await writeSupplementPlans(athleteId, plans, newPlan);
-  return loadAthletes();
+  const plans = exists ? existing.map((p) => (p.id === plan.id ? newPlan : p)) : [...existing, newPlan];
+  // A new plan becomes the current one; editing keeps the current one.
+  return writeSupplementPlans(athleteId, plans, legacyPlan(plans, exists ? a.supplementPlan?.id : newPlan.id));
 }
 
 export async function setActiveSupplementPlan(athleteId: string, planId: string): Promise<Athlete[]> {
@@ -1227,14 +1122,13 @@ export async function setActiveSupplementPlan(athleteId: string, planId: string)
   const activePlan = existing.find((p) => p.id === planId);
   if (!activePlan) throw new Error("Plan not found");
   const plans = existing.map((p) => ({ ...p, isActive: p.id === planId }));
-  await writeSupplementPlans(athleteId, plans, activePlan);
-  return loadAthletes();
+  return writeSupplementPlans(athleteId, plans, activePlan);
 }
 
 export async function toggleMealPlanActive(athleteId: string, planId: string): Promise<Athlete[]> {
   const a = await getAthlete(athleteId);
   const existing = a.mealPlans ?? [];
-  const plans = existing.map((p) => p.id === planId ? { ...p, isActive: !p.isActive } : p);
+  const plans = existing.map((p) => p.id === planId ? { ...p, isActive: !isActivePlan(p) } : p);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const rows = await api<any[]>(`/api/athletes/${athleteId}`, jsonOpts("PATCH", {
     row: { meal_plans: plans, updated_at: new Date().toISOString() },
@@ -1245,18 +1139,11 @@ export async function toggleMealPlanActive(athleteId: string, planId: string): P
 export async function toggleTrainingPlanActive(athleteId: string, planId: string): Promise<Athlete[]> {
   const a = await getAthlete(athleteId);
   const existing = a.trainingPlans ?? (a.trainingPlan ? [a.trainingPlan] : []);
-  const plans = existing.map((p) => p.id === planId ? { ...p, isActive: !p.isActive } : p);
-  const legacyPlan = plans.find((p) => p.isActive) ?? plans[0];
-  if (legacyPlan) await writeTrainingPlans(athleteId, plans, legacyPlan);
-  return loadAthletes();
+  const plans = existing.map((p) => p.id === planId ? { ...p, isActive: !isActivePlan(p) } : p);
+  return writeTrainingPlans(athleteId, plans, legacyPlan(plans, a.trainingPlan?.id));
 }
 
 // ─── Season Plan (Jahresplan) ─────────────────────────────────────────────────
-
-export async function getSeasonPlan(athleteId: string): Promise<SeasonPlan | undefined> {
-  const a = await getAthlete(athleteId);
-  return a.seasonPlan;
-}
 
 export async function saveSeasonPlan(plan: SeasonPlan): Promise<Athlete[]> {
   const nowIso = new Date().toISOString();
@@ -1279,10 +1166,8 @@ export async function deleteSeasonPlan(athleteId: string): Promise<Athlete[]> {
 export async function toggleSupplementPlanActive(athleteId: string, planId: string): Promise<Athlete[]> {
   const a = await getAthlete(athleteId);
   const existing = a.supplementPlans ?? (a.supplementPlan ? [a.supplementPlan] : []);
-  const plans = existing.map((p) => p.id === planId ? { ...p, isActive: !p.isActive } : p);
-  const legacyPlan = plans.find((p) => p.isActive) ?? plans[0];
-  if (legacyPlan) await writeSupplementPlans(athleteId, plans, legacyPlan);
-  return loadAthletes();
+  const plans = existing.map((p) => p.id === planId ? { ...p, isActive: !isActivePlan(p) } : p);
+  return writeSupplementPlans(athleteId, plans, legacyPlan(plans, a.supplementPlan?.id));
 }
 
 export async function getExportContextData(athleteId: string): Promise<{
@@ -1428,9 +1313,7 @@ export async function reorderTrainingDayExercises(
     days: plan.days.map((d, i) => (i === dayIdx ? { ...d, exercises } : d)),
   };
   const updatedPlans = allPlans.map((p) => (p.id === planId ? updatedPlan : p));
-  const activePlan = updatedPlans.find((p) => p.isActive) ?? updatedPlan;
-
-  await writeTrainingPlans(athleteId, updatedPlans, activePlan);
+  await writeTrainingPlans(athleteId, updatedPlans, legacyPlan(updatedPlans, a.trainingPlan?.id));
   return updatedPlan;
 }
 
@@ -1449,6 +1332,9 @@ export function buildRepeatSession(
       exerciseId: ex.exerciseId,
       exerciseName: ex.exerciseName,
       laterality: ex.laterality,
+      cadence: ex.cadence,
+      trackingKey: ex.trackingKey,
+      variantLabel: ex.variantLabel,
       sets: ex.sets.map((s, i) => ({
         setNumber: i + 1,
         weight: s.weight,
@@ -1468,17 +1354,6 @@ export function buildRepeatSession(
     pausedAt: null,
     totalPausedMs: 0,
   };
-}
-
-export function getLastTrainingLogPerExercise(logs: TrainingLog[]): Map<string, TrainingLog> {
-  const result = new Map<string, TrainingLog>();
-  const sorted = [...logs].sort((a, b) => a.date.localeCompare(b.date));
-  for (const log of sorted) {
-    for (const ex of log.exercises) {
-      result.set(ex.exerciseId, log);
-    }
-  }
-  return result;
 }
 
 // ─── Check-In Done Status ─────────────────────────────────────────────────────
@@ -1508,7 +1383,7 @@ export function loadCheckInDone(): Record<string, string> {
 
 export function withCheckInDone(athlete: Athlete, date: string, done: boolean): Record<string, string> {
   const next = { ...(athlete.checkInDone ?? {}) };
-  if (done) next[date] = new Date().toISOString().slice(0, 10);
+  if (done) next[date] = todayISO();
   else delete next[date];
   return next;
 }

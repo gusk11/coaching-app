@@ -10,7 +10,8 @@ import { StatCard } from "@/components/ui/StatCard";
 
 interface WeeklyCheckInFormProps {
   athlete: Athlete;
-  onSubmit: (data: Omit<WeeklyCheckIn, "id" | "athleteId">) => void;
+  /** Return false or reject if saving failed. */
+  onSubmit: (data: Omit<WeeklyCheckIn, "id" | "athleteId">) => void | boolean | Promise<void | boolean>;
   initialValues?: Partial<WeeklyCheckIn>;
   isEdit?: boolean;
   weekStartOverride?: string;
@@ -20,7 +21,8 @@ interface WeeklyCheckInFormProps {
 export function WeeklyCheckInForm({ athlete, onSubmit, initialValues, isEdit, weekStartOverride, onDirtyChange }: WeeklyCheckInFormProps) {
   const cfg = { ...DEFAULT_WEEKLY_CHECK_CONFIG, ...athlete.weeklyCheckConfig };
   const today = todayISO();
-  const weekStart = getCheckInWeekStart(today, athlete.checkInDay);
+  // An edited entry keeps its own week.
+  const weekStart = weekStartOverride ?? initialValues?.weekStart ?? getCheckInWeekStart(today, athlete.checkInDay);
   const analysis = analyzeWeek(athlete);
 
   const [overallWeekRating, setOverallWeekRating] = useState<1|2|3|4|5>((initialValues?.overallWeekRating as 1|2|3|4|5) ?? 3);
@@ -35,8 +37,11 @@ export function WeeklyCheckInForm({ athlete, onSubmit, initialValues, isEdit, we
   const [freeNote, setFreeNote] = useState(initialValues?.freeNote ?? "");
   const [submitted, setSubmitted] = useState(false);
   const formRef = useRef<HTMLFormElement>(null);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState(false);
+  const savingRef = useRef(false);
 
-  const draftKey = `draft:v1:${athlete.id}:weekly-checkin:${weekStartOverride ?? weekStart}`;
+  const draftKey = `draft:v1:${athlete.id}:weekly-checkin:${weekStart}`;
   const draftState = {
     overallWeekRating, weekSatisfaction, selfSatisfaction,
     nutritionAdherence, hungerCravings,
@@ -67,10 +72,11 @@ export function WeeklyCheckInForm({ athlete, onSubmit, initialValues, isEdit, we
     discardDraft();
   }
 
-  function handleSubmit(e: React.FormEvent) {
+  async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    onSubmit({
-      weekStart: weekStartOverride ?? weekStart,
+    if (savingRef.current) return;
+    const data = {
+      weekStart,
       date: initialValues?.date ?? today,
       overallWeekRating, weekSatisfaction, selfSatisfaction,
       nutritionAdherence, hungerCravings,
@@ -78,9 +84,20 @@ export function WeeklyCheckInForm({ athlete, onSubmit, initialValues, isEdit, we
       specialEvents, coachNote: initialValues?.coachNote ?? "", freeNote,
       ...(initialValues?.recoveryRating != null ? { recoveryRating: initialValues.recoveryRating } : {}),
       ...(initialValues?.sleepAvg != null ? { sleepAvg: initialValues.sleepAvg } : {}),
-    });
-    clearDraft();
-    setSubmitted(true);
+    };
+    savingRef.current = true;
+    setSaving(true);
+    setSaveError(false);
+    try {
+      if ((await onSubmit(data)) === false) { setSaveError(true); return; }
+      clearDraft();
+      setSubmitted(true);
+    } catch {
+      setSaveError(true);
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
+    }
   }
 
   if (submitted) {
@@ -111,21 +128,21 @@ export function WeeklyCheckInForm({ athlete, onSubmit, initialValues, isEdit, we
           <StatCard label="Ø Gewicht Vorwoche" value={analysis.previousWeekAvg || "–"} unit="kg" />
           <StatCard
             label="Veränderung absolut"
-            value={analysis.changeKg > 0 ? `+${analysis.changeKg}` : analysis.changeKg}
+            value={analysis.changeKg == null ? "–" : analysis.changeKg > 0 ? `+${analysis.changeKg}` : analysis.changeKg}
             unit="kg"
-            color={analysis.changeKg < 0 ? "text-[#3b82f6]" : "text-[#f0f4ff]"}
+            color={(analysis.changeKg ?? 0) < 0 ? "text-[#3b82f6]" : "text-[#f0f4ff]"}
           />
           <StatCard
             label="Veränderung relativ"
             value={
-              analysis.previousWeekAvg === 0
+              analysis.changePercent == null || !analysis.previousWeekAvg
                 ? "–"
                 : analysis.changePercent > 0
                 ? `+${analysis.changePercent.toFixed(2)}`
                 : analysis.changePercent.toFixed(2)
             }
-            unit={analysis.previousWeekAvg === 0 ? "" : "%"}
-            color={analysis.changePercent < 0 ? "text-[#3b82f6]" : "text-[#f0f4ff]"}
+            unit={analysis.changePercent == null || !analysis.previousWeekAvg ? "" : "%"}
+            color={(analysis.changePercent ?? 0) < 0 ? "text-[#3b82f6]" : "text-[#f0f4ff]"}
           />
         </div>
       </div>
@@ -191,9 +208,14 @@ export function WeeklyCheckInForm({ athlete, onSubmit, initialValues, isEdit, we
         </div>
       )}
 
+      {saveError && (
+        <p role="alert" className="text-sm text-[#ef4444]">Speichern fehlgeschlagen. Deine Eingaben bleiben erhalten, bitte erneut versuchen.</p>
+      )}
+
       <FloatingSaveButton
         onClick={() => formRef.current?.requestSubmit()}
-        label={isEdit ? "Änderungen speichern" : "Check-in absenden"}
+        disabled={saving}
+        label={saving ? "Speichern…" : isEdit ? "Änderungen speichern" : "Check-in absenden"}
       />
     </form>
   );

@@ -32,7 +32,7 @@ import { showToast } from "@/components/ui/Toast";
 interface Props {
   plan?: TrainingPlan;
   athleteId: string;
-  onSave: (plan: TrainingPlan) => void;
+  onSave: (plan: TrainingPlan) => Promise<boolean | void> | void;
   /** Called whenever a new variant is persisted, so the parent can sync athlete state. */
   onVariantsChanged?: (variants: ExerciseVariant[]) => void;
 }
@@ -790,7 +790,7 @@ export function TrainingEditor({ plan, athleteId, onSave, onVariantsChanged }: P
     );
   }
 
-  function handleSave() {
+  async function handleSave(): Promise<boolean> {
     const incomplete = (days ?? []).flatMap((d) => d.exercises ?? []).filter(
       (e) => e.exerciseDbId && !e.equipmentType
     );
@@ -812,11 +812,13 @@ export function TrainingEditor({ plan, athleteId, onSave, onVariantsChanged }: P
       setTimeout(() => {
         document.querySelector(`[data-exercise-id="${firstId}"]`)?.scrollIntoView({ behavior: "smooth", block: "center" });
       }, 100);
-      return;
+      return false;
     }
     setErrorExIds(new Set());
+    const ok = await onSave({ ...initPlan, title, coachNote, days, mode, schritteProTag, cardioMinuten, cardioFrequenz, cardioIntensity, trackedFields });
+    if (ok === false) return false;
     clearDraft();
-    onSave({ ...initPlan, title, coachNote, days, mode, schritteProTag, cardioMinuten, cardioFrequenz, cardioIntensity, trackedFields });
+    return true;
   }
 
   return (

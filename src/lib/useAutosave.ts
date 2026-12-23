@@ -31,71 +31,69 @@ export function useAutosave<T>({ value, save, debounceMs = 1500, isValid }: Opti
 
   const lastSavedJsonRef = useRef(JSON.stringify(value));
   const prevJsonRef = useRef(JSON.stringify(value));
-  const pendingValueRef = useRef<T | null>(null);
-  const isSavingRef = useRef(false);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef(true);
-  const statusRef = useRef<AutosaveStatus>("idle");
-  const executeSaveRef = useRef<((v: T) => Promise<void>) | null>(null);
+  const runningRef = useRef<Promise<void> | null>(null);
+  const requestedRef = useRef(false);
 
-  useEffect(() => { statusRef.current = status; }, [status]);
-  useEffect(() => { return () => { mountedRef.current = false; }; }, []);
+  // Saves the latest value. Only one loop runs at a time; calls made meanwhile are picked up by it.
+  const drain = useCallback(function drain(): Promise<void> {
+    requestedRef.current = true;
+    if (runningRef.current) return runningRef.current;
 
-  const executeSave = useCallback(async (valueToSave: T): Promise<void> => {
-    if (!mountedRef.current || isSavingRef.current) {
-      if (isSavingRef.current) pendingValueRef.current = valueToSave;
-      return;
-    }
-    isSavingRef.current = true;
-    if (mountedRef.current) setStatus("saving");
+    const show = (s: AutosaveStatus) => { if (mountedRef.current) setStatus(s); };
 
-    const attempt = async (val: T): Promise<void> => {
-      await saveRef.current(val);
-      if (!mountedRef.current) return;
-      lastSavedJsonRef.current = JSON.stringify(val);
-      setLastSavedAt(new Date());
-      setStatus("saved");
-      setTimeout(() => {
-        if (mountedRef.current) setStatus((s) => (s === "saved" ? "idle" : s));
-      }, 3000);
-    };
-
-    try {
-      await attempt(valueToSave);
-
-      // Drain any pending value that arrived while we were saving
-      if (pendingValueRef.current !== null) {
-        const next = pendingValueRef.current;
-        pendingValueRef.current = null;
-        const nextJson = JSON.stringify(next);
-        if (nextJson !== lastSavedJsonRef.current && isValidRef.current) {
-          isSavingRef.current = false;
-          await executeSaveRef.current!(next);
-          return;
+    const loop = async () => {
+      let retried = false;
+      while (requestedRef.current) {
+        requestedRef.current = false;
+        const current = valueRef.current;
+        const json = JSON.stringify(current);
+        if (json === lastSavedJsonRef.current || !isValidRef.current) continue;
+        show("saving");
+        try {
+          await saveRef.current(current);
+          lastSavedJsonRef.current = json;
+          retried = false;
+          if (mountedRef.current) {
+            setLastSavedAt(new Date());
+            setStatus("saved");
+            setTimeout(() => {
+              if (mountedRef.current) setStatus((s) => (s === "saved" ? "idle" : s));
+            }, 3000);
+          }
+        } catch {
+          show("error");
+          if (retried) return;
+          retried = true;
+          await new Promise((resolve) => setTimeout(resolve, 2000));
+          if (!navigator.onLine) { show("offline"); return; }
+          requestedRef.current = true;
         }
       }
-    } catch {
-      if (!mountedRef.current) return;
-      setStatus("error");
-      if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
-      retryTimerRef.current = setTimeout(async () => {
-        if (!mountedRef.current) return;
-        if (!navigator.onLine) { if (mountedRef.current) setStatus("offline"); isSavingRef.current = false; return; }
-        try {
-          await attempt(valueToSave);
-        } catch {
-          if (mountedRef.current) setStatus("error");
-        } finally {
-          isSavingRef.current = false;
-        }
-      }, 2000);
-      return;
-    }
-    isSavingRef.current = false;
+    };
+
+    runningRef.current = Promise.resolve().then(loop).finally(() => {
+      runningRef.current = null;
+      // A request that arrived after the loop gave up or ended still gets its turn.
+      if (requestedRef.current) return drain();
+    });
+    return runningRef.current;
   }, []);
 
-  useEffect(() => { executeSaveRef.current = executeSave; }, [executeSave]);
+  const flush = useCallback((): Promise<void> => {
+    if (timerRef.current) { clearTimeout(timerRef.current); timerRef.current = null; }
+    return drain();
+  }, [drain]);
+
+  // Save what is still unsaved when the component goes away.
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      void flush();
+    };
+  }, [flush]);
 
   // Debounced save on value/isValid change
   useEffect(() => {
@@ -107,22 +105,12 @@ export function useAutosave<T>({ value, save, debounceMs = 1500, isValid }: Opti
       if (timerRef.current) { clearTimeout(timerRef.current); timerRef.current = null; }
       return;
     }
-    if (currentJson === lastSavedJsonRef.current) return;
+    // While a save runs, a return to the last saved value still has to be written.
+    if (currentJson === lastSavedJsonRef.current && !runningRef.current) return;
 
     if (timerRef.current) clearTimeout(timerRef.current);
-    timerRef.current = setTimeout(() => {
-      const v = valueRef.current;
-      if (JSON.stringify(v) === lastSavedJsonRef.current || !isValidRef.current) return;
-      executeSave(v);
-    }, debounceMs);
-  }, [value, isValid, debounceMs, executeSave]);
-
-  const flush = useCallback(async (): Promise<void> => {
-    if (timerRef.current) { clearTimeout(timerRef.current); timerRef.current = null; }
-    const current = valueRef.current;
-    if (JSON.stringify(current) === lastSavedJsonRef.current || !isValidRef.current) return;
-    await executeSave(current);
-  }, [executeSave]);
+    timerRef.current = setTimeout(() => void drain(), debounceMs);
+  }, [value, isValid, debounceMs, drain]);
 
   // Flush on page hide / tab switch
   useEffect(() => {
@@ -139,7 +127,8 @@ export function useAutosave<T>({ value, save, debounceMs = 1500, isValid }: Opti
   // beforeunload warning when unsaved changes exist
   useEffect(() => {
     const onBeforeUnload = (e: BeforeUnloadEvent) => {
-      const unsaved = statusRef.current === "saving" || JSON.stringify(valueRef.current) !== lastSavedJsonRef.current;
+      // null = nothing is being edited
+      const unsaved = runningRef.current !== null || valueRef.current != null && JSON.stringify(valueRef.current) !== lastSavedJsonRef.current;
       if (unsaved) { e.preventDefault(); e.returnValue = ""; }
     };
     window.addEventListener("beforeunload", onBeforeUnload);

@@ -3,7 +3,7 @@ import { useMemo, useState } from "react";
 import { Athlete } from "@/types";
 import { SeasonChart, SeasonChartRange } from "@/components/charts/SeasonChart";
 import {
-  activePhase, actualRate, addDays, ampelColor, formatDeviationPct, formatPct, formatRate, formatSignedKg,
+  activePhase, actualRate, addDays, ampelColor, finishedPlanLastPhase, formatDeviationPct, formatPct, formatRate, formatSignedKg,
   phaseStatus, phaseTypeColor, phaseTypeLabel, ratePct, todayISO,
 } from "@/lib/seasonUtils";
 import { CalendarDays } from "lucide-react";
@@ -47,6 +47,7 @@ export function SeasonPlanView({ athlete }: Props) {
   }
 
   const showStatus = plan.showStatusToAthlete;
+  const finished = finishedPlanLastPhase(plan);
 
   return (
     <div className="flex flex-col gap-4">
@@ -58,6 +59,12 @@ export function SeasonPlanView({ athlete }: Props) {
           onRangeChange={setRange}
         />
       </div>
+
+      {finished && (
+        <div className="rounded-2xl bg-[#141d2e] border border-[#1e2d42] p-4 text-sm text-[#8fa3c0]">
+          Jahresplan abgeschlossen: letzte Phase „{finished.name}“ endete am {finished.endDate}.
+        </div>
+      )}
 
       {current && (
         <div className="rounded-2xl bg-[#141d2e] border border-[#1e2d42] p-4 flex flex-col gap-3">

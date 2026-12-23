@@ -2,7 +2,7 @@
 import { useState, useMemo, useCallback } from "react";
 import { useAutosave } from "@/lib/useAutosave";
 import { SaveStatusIndicator } from "@/components/ui/SaveStatusIndicator";
-import { TrainingLog } from "@/types";
+import { TrainingLog, TrainingExerciseLog, TrainingSetLog } from "@/types";
 import { Athlete } from "@/types";
 import { ChevronDown, Plus, RotateCcw, Trash2, X } from "lucide-react";
 import { Tooltip } from "@/components/ui/Tooltip";
@@ -51,10 +51,21 @@ function formatDuration(secs: number): string {
   return h > 0 ? `${h}h ${m}min` : `${m} min`;
 }
 
+function toInput(n: number | null | undefined): string {
+  return n != null ? String(n) : "";
+}
+
+function toMinutes(secs: number | undefined): string {
+  return secs != null ? String(Math.round(secs / 60)) : "";
+}
+
+const NUMBER_FIELDS = ["weight", "reps", "rir", "weightLeft", "repsLeft", "weightRight", "repsRight"] as const;
+
 // ─── Edit types ───────────────────────────────────────────────────────────────
 
-interface EditSet { weight: string; reps: string; rir: string; notes: string; weightLeft: string; repsLeft: string; weightRight: string; repsRight: string; }
-interface EditExercise { exerciseId: string; exerciseName: string; laterality?: "bilateral" | "unilateral"; sets: EditSet[]; }
+// `orig` keeps the stored set/exercise so editing never drops fields without an input.
+interface EditSet { weight: string; reps: string; rir: string; notes: string; weightLeft: string; repsLeft: string; weightRight: string; repsRight: string; orig?: TrainingSetLog; }
+interface EditExercise { exerciseId: string; exerciseName: string; laterality?: "bilateral" | "unilateral"; sets: EditSet[]; orig?: TrainingExerciseLog; }
 interface EditState {
   logId: string;
   date: string;
@@ -70,23 +81,34 @@ function logToEditState(log: TrainingLog): EditState {
     date: log.date,
     trainingDayName: log.trainingDayName,
     note: log.note ?? "",
-    durationMinutes: log.durationSeconds != null ? String(Math.round(log.durationSeconds / 60)) : "",
+    durationMinutes: toMinutes(log.durationSeconds),
     exercises: log.exercises.map((ex) => ({
+      orig: ex,
       exerciseId: ex.exerciseId,
       exerciseName: ex.exerciseName,
       laterality: ex.laterality,
       sets: ex.sets.map((s) => ({
-        weight: s.weight != null ? String(s.weight) : "",
-        reps: s.reps != null ? String(s.reps) : "",
-        rir: s.rir != null ? String(s.rir) : "",
+        orig: s,
+        weight: toInput(s.weight),
+        reps: toInput(s.reps),
+        rir: toInput(s.rir),
         notes: s.notes ?? "",
-        weightLeft: s.weightLeft != null ? String(s.weightLeft) : "",
-        repsLeft: s.repsLeft != null ? String(s.repsLeft) : "",
-        weightRight: s.weightRight != null ? String(s.weightRight) : "",
-        repsRight: s.repsRight != null ? String(s.repsRight) : "",
+        weightLeft: toInput(s.weightLeft),
+        repsLeft: toInput(s.repsLeft),
+        weightRight: toInput(s.weightRight),
+        repsRight: toInput(s.repsRight),
       })),
     })),
   };
+}
+
+function editSetToLog(s: EditSet, setNumber: number): TrainingSetLog {
+  const set: TrainingSetLog = { ...(s.orig ?? { weight: null, reps: null, rir: null }), setNumber };
+  for (const key of NUMBER_FIELDS) {
+    if (s[key] !== toInput(s.orig?.[key])) set[key] = s[key] === "" ? null : Number(s[key]);
+  }
+  if (s.notes !== (s.orig?.notes ?? "")) set.notes = s.notes || undefined;
+  return set;
 }
 
 function editStateToLog(state: EditState, original: TrainingLog): TrainingLog {
@@ -95,22 +117,15 @@ function editStateToLog(state: EditState, original: TrainingLog): TrainingLog {
     date: state.date,
     trainingDayName: state.trainingDayName,
     note: state.note || undefined,
-    durationSeconds: state.durationMinutes ? Number(state.durationMinutes) * 60 : undefined,
-    exercises: state.exercises.map((ex) => ({
-      exerciseId: ex.exerciseId,
-      exerciseName: ex.exerciseName,
-      laterality: ex.laterality,
-      sets: ex.sets.map((s, sIdx) => ({
-        setNumber: sIdx + 1,
-        weight: s.weight !== "" ? Number(s.weight) : null,
-        reps: s.reps !== "" ? Number(s.reps) : null,
-        rir: s.rir !== "" ? Number(s.rir) : null,
-        notes: s.notes || undefined,
-        weightLeft: s.weightLeft !== "" ? Number(s.weightLeft) : null,
-        repsLeft: s.repsLeft !== "" ? Number(s.repsLeft) : null,
-        weightRight: s.weightRight !== "" ? Number(s.weightRight) : null,
-        repsRight: s.repsRight !== "" ? Number(s.repsRight) : null,
-      })),
+    durationSeconds: state.durationMinutes === toMinutes(original.durationSeconds)
+      ? original.durationSeconds
+      : state.durationMinutes ? Number(state.durationMinutes) * 60 : undefined,
+    exercises: state.exercises.map(({ orig, exerciseId, exerciseName, laterality, sets }) => ({
+      ...orig,
+      exerciseId,
+      exerciseName,
+      laterality,
+      sets: sets.map((s, i) => editSetToLog(s, i + 1)),
     })),
   };
 }
@@ -124,6 +139,8 @@ export function AllTrainings({ trainingLogs, athleteId, onUpdate, onRepeatLog, m
   );
   const [openIds, setOpenIds] = useState<Set<string>>(new Set());
   const [editState, setEditState] = useState<EditState | null>(null);
+  // Autosave only after a real change, not on opening the form.
+  const [dirty, setDirty] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   const editSaveFn = useCallback(
@@ -132,8 +149,12 @@ export function AllTrainings({ trainingLogs, athleteId, onUpdate, onRepeatLog, m
       const original = trainingLogs.find((l) => l.id === state.logId);
       if (!original) return;
       const updated = editStateToLog(state, original);
-      const athletes = await updateTrainingLog(athleteId, updated);
-      onUpdate(athletes);
+      try {
+        onUpdate(await updateTrainingLog(athleteId, updated));
+      } catch (err) {
+        showToast("Änderung konnte nicht gespeichert werden.", "error");
+        throw err;
+      }
     },
     [trainingLogs, athleteId, onUpdate]
   );
@@ -141,7 +162,7 @@ export function AllTrainings({ trainingLogs, athleteId, onUpdate, onRepeatLog, m
     value: editState,
     save: editSaveFn,
     debounceMs: 1500,
-    isValid: editState !== null,
+    isValid: dirty && editState !== null,
   });
 
   function toggleOpen(id: string) {
@@ -152,7 +173,8 @@ export function AllTrainings({ trainingLogs, athleteId, onUpdate, onRepeatLog, m
     });
   }
 
-  function requestDelete(id: string) {
+  async function requestDelete(id: string) {
+    await flushEdit();
     setConfirmDeleteId(id);
     setEditState(null);
   }
@@ -171,7 +193,9 @@ export function AllTrainings({ trainingLogs, athleteId, onUpdate, onRepeatLog, m
     }
   }
 
-  function startEdit(log: TrainingLog) {
+  async function startEdit(log: TrainingLog) {
+    await flushEdit();
+    setDirty(false);
     setEditState(logToEditState(log));
     setOpenIds((prev) => new Set([...prev, log.id]));
   }
@@ -183,19 +207,24 @@ export function AllTrainings({ trainingLogs, athleteId, onUpdate, onRepeatLog, m
 
   // ── Edit state mutators ────────────────────────────────────────────────────
 
+  function changeEdit(update: (prev: EditState | null) => EditState | null) {
+    setDirty(true);
+    setEditState(update);
+  }
+
   function setField<K extends keyof EditState>(key: K, value: EditState[K]) {
-    setEditState((prev) => prev ? { ...prev, [key]: value } : prev);
+    changeEdit((prev) => prev ? { ...prev, [key]: value } : prev);
   }
 
   function setExName(exIdx: number, name: string) {
-    setEditState((prev) => {
+    changeEdit((prev) => {
       if (!prev) return prev;
       return { ...prev, exercises: prev.exercises.map((ex, i) => i === exIdx ? { ...ex, exerciseName: name } : ex) };
     });
   }
 
   function setSetField(exIdx: number, setIdx: number, field: keyof EditSet, value: string) {
-    setEditState((prev) => {
+    changeEdit((prev) => {
       if (!prev) return prev;
       const exercises = prev.exercises.map((ex, i) => {
         if (i !== exIdx) return ex;
@@ -206,7 +235,7 @@ export function AllTrainings({ trainingLogs, athleteId, onUpdate, onRepeatLog, m
   }
 
   function addSet(exIdx: number) {
-    setEditState((prev) => {
+    changeEdit((prev) => {
       if (!prev) return prev;
       return {
         ...prev,
@@ -218,7 +247,7 @@ export function AllTrainings({ trainingLogs, athleteId, onUpdate, onRepeatLog, m
   }
 
   function removeSet(exIdx: number, setIdx: number) {
-    setEditState((prev) => {
+    changeEdit((prev) => {
       if (!prev) return prev;
       return {
         ...prev,
@@ -230,11 +259,11 @@ export function AllTrainings({ trainingLogs, athleteId, onUpdate, onRepeatLog, m
   }
 
   function removeExercise(exIdx: number) {
-    setEditState((prev) => prev ? { ...prev, exercises: prev.exercises.filter((_, i) => i !== exIdx) } : prev);
+    changeEdit((prev) => prev ? { ...prev, exercises: prev.exercises.filter((_, i) => i !== exIdx) } : prev);
   }
 
   function addExercise() {
-    setEditState((prev) =>
+    changeEdit((prev) =>
       prev ? {
         ...prev,
         exercises: [...prev.exercises, {

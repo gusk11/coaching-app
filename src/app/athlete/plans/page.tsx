@@ -1,13 +1,13 @@
 "use client";
+import { LoadError } from "@/components/athlete/LoadError";
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
+import dynamic from "next/dynamic";
 import { Athlete, MealPlan, TrainingPlan } from "@/types";
-import { loadAuth, loadAthletes, createPlanChangeRequest, setActiveMealPlan, setActiveTrainingPlan, setActiveSupplementPlan } from "@/lib/store";
+import { loadAuth, loadAthletes, createPlanChangeRequest, setActiveMealPlan, setActiveTrainingPlan, setActiveSupplementPlan, loadActiveSession } from "@/lib/store";
 import { resolveAthleteWeight } from "@/lib/utils";
 import { AppShell } from "@/components/layout/AppShell";
 import { MealPlanView } from "@/components/athlete/MealPlanView";
-import { MealPlanEditor } from "@/components/coach/MealPlanEditor";
-import { TrainingEditor } from "@/components/coach/TrainingEditor";
 import { ToolIntroVideo } from "@/components/athlete/ToolIntroVideo";
 import { TrainingAccordion } from "@/components/athlete/TrainingAccordion";
 import { SupplementList } from "@/components/athlete/SupplementList";
@@ -17,6 +17,11 @@ import { showToast } from "@/components/ui/Toast";
 import { motion, AnimatePresence } from "framer-motion";
 import { tabContentTransition } from "@/lib/motion";
 import { Utensils, Dumbbell, Pill, Pencil, X } from "lucide-react";
+
+// Editors (incl. drag & drop) are only loaded when editing.
+const editorLoading = () => <LoadingScreen />;
+const MealPlanEditor = dynamic(() => import("@/components/coach/MealPlanEditor").then((m) => m.MealPlanEditor), { ssr: false, loading: editorLoading });
+const TrainingEditor = dynamic(() => import("@/components/coach/TrainingEditor").then((m) => m.TrainingEditor), { ssr: false, loading: editorLoading });
 
 type Tab = "Ernährungsplan" | "Trainingsplan" | "Supplementplan";
 const TABS: Tab[] = ["Ernährungsplan", "Trainingsplan", "Supplementplan"];
@@ -29,6 +34,7 @@ const TAB_ICONS: Record<Tab, React.ReactNode> = {
 export default function AthletePlans() {
   const router = useRouter();
   const [athlete, setAthlete] = useState<Athlete | null>(null);
+  const [loadError, setLoadError] = useState(false);
   const [tab, setTab] = useState<Tab>("Ernährungsplan");
   const [editingNutrition, setEditingNutrition] = useState(false);
   const [editingTraining, setEditingTraining] = useState(false);
@@ -41,18 +47,20 @@ export default function AthletePlans() {
       const found = athletes.find((a) => a.id === auth.athleteId);
       if (!found) { router.replace("/login"); return; }
       setAthlete(found);
-    });
+    }).catch(() => setLoadError(true));
   }, [router]);
 
   async function handleSaveNutritionProposal(plan: MealPlan) {
-    if (!athlete || submitting) return;
+    if (!athlete || submitting) return false;
     setSubmitting(true);
     try {
       await createPlanChangeRequest(athlete.id, "nutrition", plan);
       showToast("Änderung wurde zur Freigabe an deinen Coach gesendet.", "success");
       setEditingNutrition(false);
+      return true;
     } catch {
       showToast("Fehler beim Senden. Bitte erneut versuchen.", "error");
+      return false;
     } finally {
       setSubmitting(false);
     }
@@ -68,6 +76,8 @@ export default function AthletePlans() {
 
   async function handleSetActiveTrainingPlan(planId: string) {
     if (!athlete) return;
+    if (loadActiveSession()?.athleteId === athlete.id &&
+      !window.confirm("Du hast ein laufendes Training. Trotzdem den Plan wechseln? Das Training bleibt erhalten.")) return;
     try {
       const updated = await setActiveTrainingPlan(athlete.id, planId);
       setAthlete(updated.find((a) => a.id === athlete!.id) ?? null);
@@ -83,14 +93,16 @@ export default function AthletePlans() {
   }
 
   async function handleSaveTrainingProposal(plan: TrainingPlan) {
-    if (!athlete || submitting) return;
+    if (!athlete || submitting) return false;
     setSubmitting(true);
     try {
       await createPlanChangeRequest(athlete.id, "training", plan);
       showToast("Änderung wurde zur Freigabe an deinen Coach gesendet.", "success");
       setEditingTraining(false);
+      return true;
     } catch {
       showToast("Fehler beim Senden. Bitte erneut versuchen.", "error");
+      return false;
     } finally {
       setSubmitting(false);
     }
@@ -99,7 +111,7 @@ export default function AthletePlans() {
   if (!athlete) {
     return (
       <AppShell role="athlete" title="Pläne">
-        <LoadingScreen />
+        {loadError ? <LoadError /> : <LoadingScreen />}
       </AppShell>
     );
   }

@@ -13,7 +13,6 @@ import {
 import { cn, sanitizeHref, buildTrackingKey } from "@/lib/utils";
 import { Plus, Trash2, Play, Pause, RotateCcw, Timer, X, Search, MoreVertical, FileText, Pin, Hourglass, ChevronLeft, ChevronRight, ChevronUp, ChevronDown, ExternalLink, Info } from "lucide-react";
 import { Tooltip } from "@/components/ui/Tooltip";
-import { FloatingSaveButton } from "@/components/ui/FloatingSaveButton";
 import { SliderInput } from "@/components/ui/SliderInput";
 
 interface Props {
@@ -21,7 +20,10 @@ interface Props {
   existingLogs: TrainingLog[];
   today: string;
   athleteId: string;
-  onSave: (log: Omit<TrainingLog, "id" | "athleteId">) => void;
+  /** All plans of the athlete, so a running session survives a plan switch. */
+  allPlans?: TrainingPlan[];
+  /** Resolves false (or rejects) if the log could not be saved. */
+  onSave: (log: Omit<TrainingLog, "id" | "athleteId">) => Promise<boolean>;
   onPlanReordered?: (plan: TrainingPlan) => void;
   videoFeedbacks?: VideoFeedback[];
 }
@@ -62,38 +64,40 @@ function isSetComplete(set: TrainingSetLog, isUnilateral: boolean, fields: Track
 function RestTimerWidget() {
   const [seconds, setSeconds] = useState(180);
   const [initial, setInitial] = useState(180);
-  const [running, setRunning] = useState(false);
+  // Computed from the end timestamp: intervals are throttled in background tabs.
+  const [endAt, setEndAt] = useState<number | null>(null);
   const [done, setDone] = useState(false);
-  const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const running = endAt !== null;
 
   useEffect(() => {
-    if (running) {
-      intervalRef.current = setInterval(() => {
-        setSeconds((prev) => {
-          if (prev <= 1) { setRunning(false); setDone(true); return 0; }
-          return prev - 1;
-        });
-      }, 1000);
-    } else {
-      if (intervalRef.current) clearInterval(intervalRef.current);
-    }
-    return () => { if (intervalRef.current) clearInterval(intervalRef.current); };
-  }, [running]);
+    if (endAt === null) return;
+    const tick = () => {
+      const left = Math.max(0, Math.ceil((endAt - Date.now()) / 1000));
+      setSeconds(left);
+      if (left === 0) { setEndAt(null); setDone(true); }
+    };
+    const id = setInterval(tick, 250);
+    return () => clearInterval(id);
+  }, [endAt]);
 
   function adjust(delta: number) {
-    if (intervalRef.current) clearInterval(intervalRef.current);
-    setRunning(false); setDone(false);
-    setInitial((prev) => { const next = Math.max(10, prev + delta); setSeconds(next); return next; });
+    const next = Math.max(10, initial + delta);
+    setEndAt(null); setDone(false); setInitial(next); setSeconds(next);
   }
 
   function toggle() {
-    if (done) { setSeconds(initial); setDone(false); setRunning(true); }
-    else { setRunning((r) => !r); }
+    if (running) {
+      setSeconds(Math.max(0, Math.ceil((endAt! - Date.now()) / 1000)));
+      setEndAt(null);
+      return;
+    }
+    const from = done ? initial : seconds;
+    setSeconds(from); setDone(false);
+    setEndAt(Date.now() + from * 1000);
   }
 
   function reset() {
-    if (intervalRef.current) clearInterval(intervalRef.current);
-    setRunning(false); setSeconds(initial); setDone(false);
+    setEndAt(null); setSeconds(initial); setDone(false);
   }
 
   const progress = initial > 0 ? seconds / initial : 0;
@@ -222,14 +226,16 @@ function getPersistentExerciseNote(logs: TrainingLog[], exerciseId: string, exer
 }
 
 // ─── Haupt-Logger ──────────────────────────────────────────────────────────────
-export function TrainingLogger({ trainingPlan, existingLogs, today, athleteId, onSave, onPlanReordered, videoFeedbacks = [] }: Props) {
+export function TrainingLogger({ trainingPlan, allPlans = [], existingLogs, today, athleteId, onSave, onPlanReordered, videoFeedbacks = [] }: Props) {
   const [session, setSession] = useState<ActiveSession | null>(null);
   const [selectedDate, setSelectedDate] = useState(today);
   const [selectedDayId, setSelectedDayId] = useState(trainingPlan.days[0]?.id ?? "");
   const dayScrollRef = useRef<HTMLDivElement>(null);
   const [canScrollLeft, setCanScrollLeft] = useState(false);
   const [canScrollRight, setCanScrollRight] = useState(false);
-  const [saveStatus, setSaveStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
+  const [saveStatus, setSaveStatus] = useState<"idle" | "saved" | "error">("idle");
+  const [endState, setEndState] = useState<"confirm" | "saving" | "error" | null>(null);
+  const endingRef = useRef(false);
   const [showCancelConfirm, setShowCancelConfirm] = useState(false);
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
@@ -259,6 +265,9 @@ export function TrainingLogger({ trainingPlan, existingLogs, today, athleteId, o
     el.scrollBy({ left: dir === "left" ? -160 : 160, behavior: "smooth" });
   }
 
+  const sessionPlan = [trainingPlan, ...allPlans].find((p) => p.days.some((d) => d.id === session?.trainingDayId)) ?? trainingPlan;
+  const sessionDay = sessionPlan.days.find((d) => d.id === session?.trainingDayId);
+
   const [dbExercises, setDbExercises] = useState<ExerciseDBItem[]>([]);
   const [removeConfirmIdx, setRemoveConfirmIdx] = useState<number | null>(null);
   const [showAddModal, setShowAddModal] = useState(false);
@@ -276,13 +285,11 @@ export function TrainingLogger({ trainingPlan, existingLogs, today, athleteId, o
 
   useEffect(() => { loadExerciseDB().then(setDbExercises); }, []);
 
+  // A running session is never discarded here, even if its plan changed.
   useEffect(() => {
     const active = loadActiveSession();
-    if (active && active.athleteId === athleteId) {
-      const dayExists = trainingPlan.days.some((d) => d.id === active.trainingDayId);
-      if (dayExists) { setSession(active); } else { clearActiveSession(); }
-    }
-  }, [athleteId, trainingPlan]);
+    if (active && active.athleteId === athleteId) setSession(active);
+  }, [athleteId]);
 
   useEffect(() => {
     if (!session) { setElapsedSeconds(0); if (timerRef.current) clearInterval(timerRef.current); return; }
@@ -301,31 +308,20 @@ export function TrainingLogger({ trainingPlan, existingLogs, today, athleteId, o
   }, [session?.startedAt, session?.pausedAt, session?.totalPausedMs]);
 
   useEffect(() => {
-    if (!session) { autoEndedRef.current = false; return; }
-    if (!autoEndedRef.current && elapsedSeconds >= MAX_TRAINING_DURATION_SECONDS) {
-      autoEndedRef.current = true;
-      handleEndSession();
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [session, elapsedSeconds]);
-
-  useEffect(() => {
     if (!session) return;
     const onBeforeUnload = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = ""; };
     window.addEventListener("beforeunload", onBeforeUnload);
     return () => window.removeEventListener("beforeunload", onBeforeUnload);
   }, [session]);
 
+  // Written immediately so that a remount or plan update never restores stale input.
   const triggerAutoSave = useCallback((sess: ActiveSession) => {
-    setSaveStatus("saving");
     if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
-    saveTimerRef.current = setTimeout(() => {
-      try {
-        saveActiveSession(sess);
-        setSaveStatus("saved");
-        setTimeout(() => setSaveStatus((s) => (s === "saved" ? "idle" : s)), 2000);
-      } catch { setSaveStatus("error"); }
-    }, 750);
+    try {
+      saveActiveSession(sess);
+      setSaveStatus("saved");
+      saveTimerRef.current = setTimeout(() => setSaveStatus("idle"), 2000);
+    } catch { setSaveStatus("error"); }
   }, []);
 
   function updateExercises(updater: (prev: TrainingExerciseLog[]) => TrainingExerciseLog[]) {
@@ -379,16 +375,33 @@ export function TrainingLogger({ trainingPlan, existingLogs, today, athleteId, o
     setSession(newSession);
   }
 
-  function handleEndSession() {
-    if (!session) return;
-    const day = trainingPlan.days.find((d) => d.id === session.trainingDayId);
-    if (!day) return;
-    if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
-    onSave({ date: session.date, trainingDayId: session.trainingDayId, trainingDayName: day.dayName, exercises: session.exercises, note: session.note || undefined, trainingBewertung: session.trainingBewertung, durationSeconds: elapsedSeconds });
+  // The stored session is only cleared once the log is really saved.
+  async function handleEndSession() {
+    if (!session || endingRef.current) return;
+    endingRef.current = true;
+    setEndState("saving");
+    const dayName = sessionDay?.dayName
+      ?? existingLogs.find((l) => l.trainingDayId === session.trainingDayId)?.trainingDayName
+      ?? "Training";
+    let ok = false;
+    try {
+      ok = await onSave({ date: session.date, trainingDayId: session.trainingDayId, trainingDayName: dayName, exercises: session.exercises, note: session.note || undefined, trainingBewertung: session.trainingBewertung, durationSeconds: Math.min(elapsedSeconds, MAX_TRAINING_DURATION_SECONDS) });
+    } catch { ok = false; }
+    endingRef.current = false;
+    if (!ok) { setEndState("error"); return; }
     clearActiveSession();
     if (timerRef.current) clearInterval(timerRef.current);
-    setSession(null); setElapsedSeconds(0); setSaveStatus("idle"); setNoteMenuOpenId(null); setEditingNote(null);
+    setSession(null); setElapsedSeconds(0); setSaveStatus("idle"); setEndState(null); setNoteMenuOpenId(null); setEditingNote(null);
   }
+
+  useEffect(() => {
+    if (!session) { autoEndedRef.current = false; return; }
+    if (!autoEndedRef.current && elapsedSeconds >= MAX_TRAINING_DURATION_SECONDS) {
+      autoEndedRef.current = true;
+      handleEndSession();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session, elapsedSeconds]);
 
   function handlePauseSession() {
     if (!session || session.pausedAt) return;
@@ -407,7 +420,7 @@ export function TrainingLogger({ trainingPlan, existingLogs, today, athleteId, o
     if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
     if (timerRef.current) clearInterval(timerRef.current);
     clearActiveSession(); setSession(null); setElapsedSeconds(0); setSaveStatus("idle");
-    setShowCancelConfirm(false); setNoteMenuOpenId(null); setEditingNote(null);
+    setShowCancelConfirm(false); setEndState(null); setNoteMenuOpenId(null); setEditingNote(null);
   }
 
   function copyPrevSet(exIdx: number, setIdx: number, prev: TrainingSetLog, isUnilateral: boolean) {
@@ -512,7 +525,7 @@ export function TrainingLogger({ trainingPlan, existingLogs, today, athleteId, o
     if (!ex.addedByAthlete) {
       try {
         const updatedPlan = await reorderTrainingDayExercises(
-          athleteId, trainingPlan.id, session.trainingDayId, ex.exerciseId, direction
+          athleteId, sessionPlan.id, session.trainingDayId, ex.exerciseId, direction
         );
         onPlanReordered?.(updatedPlan);
       } catch { /* local reorder already applied; plan update non-critical */ }
@@ -580,16 +593,12 @@ export function TrainingLogger({ trainingPlan, existingLogs, today, athleteId, o
       e.muscleGroup.toLowerCase().includes(addSearch.toLowerCase())
   );
 
-  if (!trainingPlan.days.length) {
-    return <p className="text-sm text-[#5a7090] text-center py-6">Kein Trainingsplan vorhanden.</p>;
-  }
-
   // ─── Aktive Session ──────────────────────────────────────────────────────────
   if (session) {
-    const activeDay = trainingPlan.days.find((d) => d.id === session.trainingDayId);
+    const activeDay = sessionDay;
     const dateLabel = session.date.split("-").reverse().join(".");
     const isPaused = !!session.pausedAt;
-    const fields = getEffectiveTrackedFields(trainingPlan);
+    const fields = getEffectiveTrackedFields(sessionPlan);
 
     return (
       <>
@@ -628,7 +637,6 @@ export function TrainingLogger({ trainingPlan, existingLogs, today, athleteId, o
               <span className="text-base font-mono font-bold text-[#f0f4ff] tabular-nums">{formatDuration(elapsedSeconds)}</span>
             </div>
             <div className="flex items-center gap-2">
-              {saveStatus === "saving" && <span className="text-[10px] text-[#5a7090]">Speichert…</span>}
               {saveStatus === "saved" && <span className="text-[10px] text-[#10b981]">Gespeichert</span>}
               {saveStatus === "error" && <span className="text-[10px] text-[#ef4444]">Fehler</span>}
               <span className="text-xs text-[#5a7090]">{activeDay?.dayName} · {dateLabel}</span>
@@ -1087,7 +1095,7 @@ export function TrainingLogger({ trainingPlan, existingLogs, today, athleteId, o
                 className="flex-1 py-2.5 rounded-xl bg-[#ef4444]/10 text-[#ef4444] font-medium text-sm hover:bg-[#ef4444]/20 transition-colors border border-[#ef4444]/20">
                 Training abbrechen
               </button>
-              <button type="button" onClick={handleEndSession}
+              <button type="button" onClick={() => setEndState("confirm")}
                 className="flex-1 py-2.5 rounded-xl bg-[#10b981] text-white font-semibold text-sm hover:bg-[#059669] transition-colors flex items-center justify-center gap-2">
                 Beenden · {formatDuration(elapsedSeconds)}
               </button>
@@ -1137,7 +1145,29 @@ export function TrainingLogger({ trainingPlan, existingLogs, today, athleteId, o
           </div>
         )}
 
-        <FloatingSaveButton onClick={handleEndSession} label="Training beenden" />
+        {/* Beenden-Bestätigung / Speichern */}
+        {endState && (
+          <div className="fixed inset-0 bg-black/70 flex items-center justify-center z-50 p-4">
+            <div className="bg-[#141d2e] border border-[#1e2d42] rounded-2xl p-5 max-w-sm w-full flex flex-col gap-4">
+              <h3 className="text-base font-semibold text-[#f0f4ff]">Training beenden?</h3>
+              {endState === "error" ? (
+                <p role="alert" className="text-sm text-[#ef4444]">Speichern fehlgeschlagen. Deine Sätze bleiben erhalten.</p>
+              ) : (
+                <p className="text-sm text-[#8fa3c0]">Die Einheit wird gespeichert und die Trainingszeit gestoppt.</p>
+              )}
+              <div className="flex gap-2">
+                <button type="button" onClick={() => setEndState(null)} disabled={endState === "saving"}
+                  className="flex-1 py-2.5 rounded-xl bg-[#1e2d42] text-[#8fa3c0] font-medium text-sm hover:bg-[#243650] hover:text-[#f0f4ff] transition-colors disabled:opacity-50">
+                  Zurück
+                </button>
+                <button type="button" onClick={handleEndSession} disabled={endState === "saving"}
+                  className="flex-1 py-2.5 rounded-xl bg-[#10b981] text-white font-semibold text-sm hover:bg-[#059669] transition-colors disabled:opacity-50">
+                  {endState === "saving" ? "Speichern…" : endState === "error" ? "Erneut versuchen" : "Beenden"}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* Übung hinzufügen – Modal */}
         {showAddModal && (
@@ -1263,6 +1293,10 @@ export function TrainingLogger({ trainingPlan, existingLogs, today, athleteId, o
   }
 
   // ─── Vor dem Start ────────────────────────────────────────────────────────────
+  if (!trainingPlan.days.length) {
+    return <p className="text-sm text-[#5a7090] text-center py-6">Kein Trainingsplan vorhanden.</p>;
+  }
+
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-col gap-1.5">

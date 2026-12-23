@@ -94,6 +94,7 @@ export function useDraft<T>(
   const prevJsonRef = useRef(JSON.stringify(state));
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  const wroteRef = useRef(false);
   const [isDirty, setIsDirty] = useState(false);
 
   useEffect(() => {
@@ -105,12 +106,19 @@ export function useDraft<T>(
   const immediateWrite = useCallback(() => {
     if (!enabled) return;
     try {
+      // Unchanged state is not a draft; only remove one that this form wrote itself.
+      if (JSON.stringify(stateRef.current) === initialJsonRef.current) {
+        if (wroteRef.current) localStorage.removeItem(key);
+        wroteRef.current = false;
+        return;
+      }
       const entry: StoredDraft<T> = {
         data: stateRef.current,
         savedAt: new Date().toISOString(),
         baseUpdatedAt: baseUpdatedAtRef.current,
       };
       localStorage.setItem(key, JSON.stringify(entry));
+      wroteRef.current = true;
     } catch { /* Safari Private Mode or quota */ }
   }, [key, enabled]);
 
@@ -159,6 +167,7 @@ export function useDraft<T>(
     try { localStorage.removeItem(key); } catch { /* ignore */ }
     setHasDraft(false);
     setDraftMeta(null);
+    wroteRef.current = false;
     initialJsonRef.current = JSON.stringify(stateRef.current);
     prevJsonRef.current = initialJsonRef.current;
   }, [key]);

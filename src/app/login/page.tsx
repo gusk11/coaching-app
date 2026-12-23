@@ -3,13 +3,42 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { saveAuth, addLoginHelpRequest, getMaintenanceMode } from "@/lib/store";
 import { MaintenanceMode } from "@/types";
-import { OnboardingWizard } from "@/components/athlete/OnboardingWizard";
+import dynamic from "next/dynamic";
 import { showToast } from "@/components/ui/Toast";
+import { LoadingScreen } from "@/components/ui/LoadingScreen";
+
+// Loaded only once registration is opened.
+const OnboardingWizard = dynamic(
+  () => import("@/components/athlete/OnboardingWizard").then((m) => m.OnboardingWizard),
+  { loading: () => <LoadingScreen className="min-h-screen" /> }
+);
 
 type View = "login" | "register";
 
 const DEFAULT_MAINTENANCE_MSG =
   "Die App befindet sich momentan in der Wartung. Bitte versuche es später erneut.";
+
+async function postLogin(url: string, body: unknown): Promise<Response | null> {
+  try {
+    return await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  } catch {
+    return null;
+  }
+}
+
+/** Message for a failed login. 401 gets the given German text, otherwise the API's own message. */
+async function loginErrorMessage(res: Response | null, unauthorized: string): Promise<string> {
+  if (!res) return "Keine Verbindung. Bitte versuche es erneut.";
+  if (res.status === 401) return unauthorized;
+  const data = await res.json().catch(() => null);
+  if ((res.status === 429 || res.status === 503) && data?.error) return data.error;
+  if (res.status === 429) return "Zu viele Versuche. Bitte warte kurz und versuche es erneut.";
+  return "Anmeldung fehlgeschlagen. Bitte versuche es später erneut.";
+}
 
 function formatDatetime(dt: string) {
   if (!dt) return "";
@@ -47,8 +76,12 @@ export default function LoginPage() {
       setForgotError("Bitte einen Namen eingeben.");
       return;
     }
-    await addLoginHelpRequest(forgotName.trim(), forgotNote.trim() || undefined);
-    setForgotSent(true);
+    try {
+      await addLoginHelpRequest(forgotName.trim(), forgotNote.trim() || undefined);
+      setForgotSent(true);
+    } catch {
+      setForgotError("Anfrage konnte nicht gesendet werden. Bitte versuche es später erneut.");
+    }
   }
 
   function closeForgotModal() {
@@ -67,16 +100,12 @@ export default function LoginPage() {
       return;
     }
     if (nameOrEmail.trim().toLowerCase() === "coach") {
-      const res = await fetch("/api/coach-login", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ password: pin }),
-      });
-      if (res.ok) {
+      const res = await postLogin("/api/coach-login", { password: pin });
+      if (res?.ok) {
         saveAuth("coach", null);
         router.push("/coach/dashboard");
       } else {
-        setLoginError("Falsches Passwort.");
+        setLoginError(await loginErrorMessage(res, "Falsches Passwort."));
       }
       return;
     }
@@ -84,13 +113,9 @@ export default function LoginPage() {
       showToast(maintenance.message || DEFAULT_MAINTENANCE_MSG, "error");
       return;
     }
-    const res = await fetch("/api/athlete-login", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ nameOrEmail, pin }),
-    });
-    if (!res.ok) {
-      setLoginError("Name/E-Mail oder PIN ungültig.");
+    const res = await postLogin("/api/athlete-login", { nameOrEmail, pin });
+    if (!res?.ok) {
+      setLoginError(await loginErrorMessage(res, "Name/E-Mail oder PIN ungültig."));
       return;
     }
     const { athleteId } = await res.json();

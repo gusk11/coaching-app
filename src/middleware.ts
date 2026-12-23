@@ -2,14 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { verifySessionToken, SESSION_COOKIE } from "@/lib/coach-auth";
 import { verifyAthleteSessionToken, ATHLETE_SESSION_COOKIE } from "@/lib/athlete-auth";
 
-const COACH_PREFIXES = [
-  "/coach",
-  "/api/seed-test-athlete",
-  "/api/import-athlete-data",
-  "/api/fix-athlete-plans",
-  "/api/import-training-plans",
-  "/api/backfill-athlete-numbers",
-];
+const COACH_PREFIXES = ["/coach"];
 
 const ATHLETE_PREFIXES = ["/athlete"];
 
@@ -25,9 +18,6 @@ export async function middleware(req: NextRequest) {
   if (matchesPrefix(pathname, COACH_PREFIXES)) {
     const token = req.cookies.get(SESSION_COOKIE)?.value;
     if (token && (await verifySessionToken(token))) return NextResponse.next();
-    if (pathname.startsWith("/api/")) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
     const url = req.nextUrl.clone();
     url.pathname = "/login";
     return NextResponse.redirect(url);
@@ -45,13 +35,6 @@ export async function middleware(req: NextRequest) {
 }
 
 export const config = {
-  matcher: [
-    "/coach/:path*",
-    "/athlete/:path*",
-    "/api/seed-test-athlete/:path*",
-    "/api/import-athlete-data/:path*",
-    "/api/fix-athlete-plans/:path*",
-    "/api/import-training-plans/:path*",
-    "/api/backfill-athlete-numbers/:path*",
-  ],
+  // API routes check the session themselves (see lib/route-auth.ts)
+  matcher: ["/coach/:path*", "/athlete/:path*"],
 };

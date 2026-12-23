@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createSupabaseAdmin } from "@/lib/supabase-server";
+import { findOnboardingCode, normalizeCode, stripPin } from "@/lib/onboarding-code";
+import { clientIp, hitRateLimit, RATE_LIMIT_MESSAGE } from "@/lib/rate-limit";
 
 export async function POST(req: NextRequest) {
   // Public — called during registration flow before athlete session exists
@@ -9,18 +11,20 @@ export async function POST(req: NextRequest) {
   }
 
   const supabase = createSupabaseAdmin();
-  // SELECT only — code is kept alive until registration completes (enables resume)
-  const { data, error } = await supabase
-    .from("onboarding_codes")
-    .select("id, current_step, draft")
-    .ilike("code", code.trim())
-    .maybeSingle();
+  const attempt = await hitRateLimit(supabase, [`validate-onboarding-code:ip:${clientIp(req)}`]);
+  if (attempt.limited) {
+    return NextResponse.json({ valid: false, error: RATE_LIMIT_MESSAGE }, { status: 429 });
+  }
+  if (!normalizeCode(code)) return NextResponse.json({ valid: false });
 
+  // SELECT only — code is kept alive until registration completes (enables resume)
+  const { row, error } = await findOnboardingCode(supabase, code);
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-  if (!data) return NextResponse.json({ valid: false });
+  if (!row) return NextResponse.json({ valid: false });
+  await attempt.release();
   return NextResponse.json({
     valid: true,
-    currentStep: data.current_step ?? 0,
-    draft: data.draft ?? null,
+    currentStep: row.current_step ?? 0,
+    draft: stripPin(row.draft),
   });
 }

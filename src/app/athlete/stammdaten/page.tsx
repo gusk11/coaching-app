@@ -1,4 +1,5 @@
 "use client";
+import { LoadError } from "@/components/athlete/LoadError";
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Athlete } from "@/types";
@@ -12,6 +13,7 @@ import { LoadingScreen } from "@/components/ui/LoadingScreen";
 export default function AthleteStammdatenPage() {
   const router = useRouter();
   const [athlete, setAthlete] = useState<Athlete | null>(null);
+  const [loadError, setLoadError] = useState(false);
 
   useEffect(() => {
     const auth = loadAuth();
@@ -20,25 +22,24 @@ export default function AthleteStammdatenPage() {
       const found = athletes.find((a) => a.id === auth.athleteId);
       if (!found) { router.replace("/login"); return; }
       setAthlete(found);
-    });
+    }).catch(() => setLoadError(true));
   }, [router]);
 
   if (!athlete) {
     return (
       <AppShell role="athlete" title="Stammdaten">
-        <LoadingScreen />
+        {loadError ? <LoadError /> : <LoadingScreen />}
       </AppShell>
     );
   }
 
   async function handleSave(updates: Partial<Athlete>) {
-    const previous = athlete;
     try {
       const updated = await updateAthlete(athlete!.id, updates);
       setAthlete(updated.find((a) => a.id === athlete!.id)!);
-    } catch {
-      setAthlete(previous);
+    } catch (err) {
       showToast("Fehler beim Speichern. Bitte erneut versuchen.", "error");
+      throw err; // the autosave status must show the failure
     }
   }
 

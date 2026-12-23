@@ -2,7 +2,14 @@
 import { useState, useEffect, useRef } from "react";
 import { PlayCircle, X, RefreshCw } from "lucide-react";
 import { isToolIntroSeen, markToolIntroSeen, TOOL_INTRO_VIDEOS } from "@/lib/toolIntros";
-import { markAthleteToolIntroSeen } from "@/lib/store";
+import { markAthleteToolIntroSeen, markIntroVideoSeen } from "@/lib/store";
+
+const introSeenKey = (athleteId: string) => `processLab_introVideoSeen_${athleteId}`;
+
+function setIntroSeenLocal(athleteId: string) {
+  localStorage.setItem(introSeenKey(athleteId), "1");
+  window.dispatchEvent(new CustomEvent("introVideoSeen"));
+}
 
 function getEmbedUrl(url: string): string {
   const shortM = url.match(/youtu\.be\/([^?&]+)/);
@@ -27,19 +34,36 @@ export function ToolIntroVideo({ athleteId, toolKey, title, position, seenToolIn
   const hasAutoOpened = useRef(false);
 
   useEffect(() => {
-    const supabaseSeen = seenToolIntros !== undefined
-      ? seenToolIntros.includes(toolKey)
-      : null;
-    const isSeen = supabaseSeen !== null ? supabaseSeen : isToolIntroSeen(athleteId, toolKey);
+    const isSeen = !!seenToolIntros?.includes(toolKey) || isToolIntroSeen(athleteId, toolKey);
     setSeen(isSeen);
-    if (!isSeen && !hasAutoOpened.current) {
+    // Only one instance per page may auto-open, otherwise the video shows up twice.
+    if (!isSeen && position === "top" && !hasAutoOpened.current) {
       hasAutoOpened.current = true;
       setOpen(true);
     }
-  }, [athleteId, toolKey, seenToolIntros]);
+    // Already watched earlier but the dashboard marker was never cleared.
+    if (isSeen && position === "top" && toolKey === "dashboard" && !localStorage.getItem(introSeenKey(athleteId))) {
+      setIntroSeenLocal(athleteId);
+      markIntroVideoSeen(athleteId).catch(() => {});
+    }
+  }, [athleteId, toolKey, seenToolIntros, position]);
+
+  // Keep the other instance in sync.
+  useEffect(() => {
+    const onSeen = (e: Event) => {
+      if ((e as CustomEvent<{ toolKey: string }>).detail.toolKey === toolKey) setSeen(true);
+    };
+    window.addEventListener("toolIntroSeen", onSeen);
+    return () => window.removeEventListener("toolIntroSeen", onSeen);
+  }, [toolKey]);
 
   function doMarkSeen() {
-    markAthleteToolIntroSeen(athleteId, toolKey).catch(() => {});
+    const isDashboard = toolKey === "dashboard";
+    if (isDashboard) setIntroSeenLocal(athleteId);
+    // Sequential: both writes patch the same profile column.
+    markAthleteToolIntroSeen(athleteId, toolKey)
+      .then(() => isDashboard ? markIntroVideoSeen(athleteId) : undefined)
+      .catch(() => {});
     markToolIntroSeen(athleteId, toolKey);
     setSeen(true);
   }
@@ -54,12 +78,12 @@ export function ToolIntroVideo({ athleteId, toolKey, title, position, seenToolIn
     setOpen(true);
   }
 
-  if (position === "top" && seen) return null;
-  if (position === "bottom" && !seen) return null;
+  const showTrigger = position === "top" ? !seen : seen;
+  if (!showTrigger && !open) return null;
 
   return (
     <>
-      {position === "top" ? (
+      {!showTrigger ? null : position === "top" ? (
         <div className="rounded-2xl bg-[#451a03]/40 border border-[#f59e0b]/30 p-4 flex items-center gap-3">
           <div className="shrink-0 w-10 h-10 rounded-xl bg-[#f59e0b]/20 flex items-center justify-center">
             <PlayCircle size={22} className="text-[#f59e0b]" />

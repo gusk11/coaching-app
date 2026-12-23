@@ -1,5 +1,6 @@
 "use client";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { todayISO } from "@/lib/utils";
 import { ChevronLeft, ChevronRight, ImagePlus, Trash2, X } from "lucide-react";
 
 export type Side = "left" | "right";
@@ -73,7 +74,7 @@ const fmt = (iso: string) => {
   const mon = mondayOf(iso);
   return `KW ${isoWeek(mon)} · ${dm(mon)}–${dm(addDays(mon, 6))}${addDays(mon, 6).slice(0, 4)}`;
 };
-const thisMonday = () => mondayOf(new Date().toISOString().slice(0, 10));
+const thisMonday = () => mondayOf(todayISO());
 
 /** Week dropdown: this week and the 103 weeks before it. */
 function WeekSelect({ value, onChange, label, className }: { value: string; onChange: (monday: string) => void; label: string; className?: string }) {

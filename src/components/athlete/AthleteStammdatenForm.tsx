@@ -1,5 +1,5 @@
 "use client";
-import { useState, useCallback } from "react";
+import { useState, useCallback, useRef } from "react";
 import { useAutosave } from "@/lib/useAutosave";
 import { SaveStatusIndicator } from "@/components/ui/SaveStatusIndicator";
 import {
@@ -15,23 +15,6 @@ const GOAL_OPTIONS: { value: GoalType; label: string }[] = [
   { value: "bulk", label: "Muskelaufbau" },
   { value: "maintenance", label: "Erhaltung" },
   { value: "custom", label: "Individuell" },
-];
-
-const EXPERIENCE_OPTIONS: { value: ExperienceLevel; label: string }[] = [
-  { value: "beginner", label: "Anfänger" },
-  { value: "intermediate", label: "Fortgeschritten" },
-  { value: "advanced", label: "Erfahren" },
-  { value: "elite", label: "Elite / Wettkampf" },
-];
-
-const TRACKING_DEVICE_OPTIONS: { value: TrackingDevice; label: string }[] = [
-  { value: "apple_watch", label: "Apple Watch" },
-  { value: "garmin", label: "Garmin" },
-  { value: "fitbit", label: "Fitbit" },
-  { value: "whoop", label: "Whoop" },
-  { value: "oura", label: "Oura Ring" },
-  { value: "none", label: "Kein Trackinggerät" },
-  { value: "other", label: "Sonstiges" },
 ];
 
 const CHECKIN_DAY_OPTIONS: { value: 0 | 1 | 2 | 3 | 4 | 5 | 6; label: string }[] = [
@@ -66,13 +49,6 @@ export const CHECK_CONFIG_LABELS: { key: keyof DailyCheckConfig; label: string }
   { key: "caffeine", label: "Koffein" },
   { key: "notes", label: "Tagesanmerkung" },
 ];
-
-const EXPERIENCE_LABELS: Record<ExperienceLevel, string> = {
-  beginner: "Anfänger",
-  intermediate: "Fortgeschritten",
-  advanced: "Erfahren",
-  elite: "Elite / Wettkampf",
-};
 
 const TRACKING_DEVICE_LABELS: Record<TrackingDevice, string> = {
   apple_watch: "Apple Watch",
@@ -198,7 +174,8 @@ interface Props {
   /** "athlete" = view/edit toggle, no coach-only fields.
    *  "coach"   = always-edit form, includes specialNotes, no weight/goal/checkInDay fields. */
   mode: "coach" | "athlete";
-  onSave: (updates: Partial<Athlete>) => void;
+  /** Should reject if saving failed. */
+  onSave: (updates: Partial<Athlete>) => void | Promise<unknown>;
   /** Coach mode only: called when a questionnaire section is saved. */
   onSaveProfile?: (profile: import("@/types").AthleteProfile) => void;
 }
@@ -280,19 +257,28 @@ export function AthleteStammdatenForm({ athlete, mode, onSave, onSaveProfile }: 
     return { ...common, specialNotes: specialNotes.trim() || undefined, zielBeschreibung: zielBeschreibung.trim() || undefined, checkInDay };
   }
 
+  const saveFailedRef = useRef(false);
   const saveFn = useCallback(async (updates: Partial<Athlete>) => {
-    onSave(updates);
+    try {
+      await onSave(updates);
+      saveFailedRef.current = false;
+    } catch (err) {
+      saveFailedRef.current = true;
+      throw err;
+    }
   }, [onSave]);
 
-  const { status: saveStatus } = useAutosave({
+  const { status: saveStatus, flush } = useAutosave({
     value: buildUpdates(),
     save: saveFn,
     debounceMs: 1500,
     isValid: mode === "coach" || editing,
   });
 
-  function handleCancel() {
-    resetToAthlete(athlete);
+  async function handleClose() {
+    await flush();
+    if (saveFailedRef.current && !window.confirm("Speichern fehlgeschlagen. Trotzdem schließen?")) return;
+    saveFailedRef.current = false;
     setEditing(false);
   }
 
@@ -319,7 +305,7 @@ export function AthleteStammdatenForm({ athlete, mode, onSave, onSaveProfile }: 
           ) : (
             <div className="flex items-center gap-2">
               <SaveStatusIndicator status={saveStatus} />
-              <button onClick={handleCancel}
+              <button onClick={handleClose}
                 className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#1e2d42] bg-[#141d2e] text-xs font-medium text-[#8fa3c0] hover:text-[#f0f4ff] transition-all"
               >
                 <X size={13} /> Schließen

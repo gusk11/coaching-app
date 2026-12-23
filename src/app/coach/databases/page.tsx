@@ -1,5 +1,5 @@
 "use client";
-import { useEffect } from "react";
+import { Suspense, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { loadAuth } from "@/lib/store";
 import { AppShell } from "@/components/layout/AppShell";
@@ -19,7 +19,10 @@ export default function DatabasesPage() {
         <div className="flex items-center justify-end">
           <DatabaseExportButton />
         </div>
-        <DatabaseTabs />
+        {/* useSearchParams (tab preselection) needs a Suspense boundary */}
+        <Suspense>
+          <DatabaseTabs />
+        </Suspense>
       </div>
     </AppShell>
   );

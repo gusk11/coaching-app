@@ -12,7 +12,7 @@ import { sanitizeHref } from "@/lib/utils";
 interface Props {
   plan?: SupplementPlan;
   athleteId: string;
-  onSave: (plan: SupplementPlan) => void;
+  onSave: (plan: SupplementPlan) => Promise<boolean | void> | void;
 }
 
 function emptySupplement(): Supplement {
@@ -113,9 +113,11 @@ export function SupplementEditor({ plan, athleteId, onSave }: Props) {
     discardDraft();
   }
 
-  function handleSave() {
+  async function handleSave(): Promise<boolean> {
+    const ok = await onSave({ ...initPlan, coachNote, supplements });
+    if (ok === false) return false;
     clearDraft();
-    onSave({ ...initPlan, coachNote, supplements });
+    return true;
   }
 
   return (
@@ -168,7 +170,7 @@ export function SupplementEditor({ plan, athleteId, onSave }: Props) {
               <p className="text-xs text-[#3a5070]">
                 Bitte zuerst Supplements in der{" "}
                 <a
-                  href="/coach/supplement-database"
+                  href="/coach/databases?tab=supplements"
                   className="text-[#60a5fa] hover:underline"
                 >
                   Supplement-Datenbank

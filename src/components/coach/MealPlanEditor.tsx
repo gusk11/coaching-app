@@ -48,14 +48,10 @@ function defaultDisplayAmount(food: FoodItem): string {
 
 // ─── AddFoodRow ───────────────────────────────────────────────────────────────
 
-function AddFoodRow({ onAdd }: { onAdd: (entry: MealEntry) => void }) {
+function AddFoodRow({ foods, onAdd }: { foods: FoodItem[]; onAdd: (entry: MealEntry) => void }) {
   const [mode, setMode] = useState<"db" | "custom">("db");
-  const [dbFoodItems, setDbFoodItems] = useState<FoodItem[]>([]);
   const [selectedFood, setSelectedFood] = useState<FoodItem | null>(null);
   const [foodSearch, setFoodSearch] = useState("");
-  useEffect(() => {
-    getAllFoodItems().then(setDbFoodItems);
-  }, []);
   const [amountInput, setAmountInput] = useState("100");
   const [amountError, setAmountError] = useState("");
   const [customName, setCustomName] = useState("");
@@ -68,7 +64,7 @@ function AddFoodRow({ onAdd }: { onAdd: (entry: MealEntry) => void }) {
   const [customNutrientError, setCustomNutrientError] = useState("");
   const [open, setOpen] = useState(false);
 
-  const filteredFoods = dbFoodItems.filter((f) =>
+  const filteredFoods = foods.filter((f) =>
     f.name.toLowerCase().includes(foodSearch.toLowerCase()) ||
     f.category.toLowerCase().includes(foodSearch.toLowerCase())
   );
@@ -152,7 +148,7 @@ function AddFoodRow({ onAdd }: { onAdd: (entry: MealEntry) => void }) {
                     className="bg-[#141d2e] border border-[#1e2d42] rounded-lg pl-7 pr-3 py-1.5 text-[#f0f4ff] text-xs focus:outline-none focus:border-[#3b82f6] w-full"
                   />
                 </div>
-                {dbFoodItems.length === 0 ? (
+                {foods.length === 0 ? (
                   <p className="text-xs text-[#5a7090] px-1 py-2">Noch keine Lebensmittel in der DB vorhanden.</p>
                 ) : (
                   <div className="flex flex-col gap-0.5 max-h-44 overflow-y-auto rounded-lg border border-[#1e2d42] bg-[#0f1624]">
@@ -236,13 +232,14 @@ function AddFoodRow({ onAdd }: { onAdd: (entry: MealEntry) => void }) {
 
 interface SinglePlanEditorProps {
   plan: MealPlan;
-  onSave: (plan: MealPlan) => void;
+  foods: FoodItem[];
+  onSave: (plan: MealPlan) => Promise<boolean>;
   onCancel: () => void;
   athleteWeight?: number;
 }
 
 
-function SinglePlanEditor({ plan, onSave, onCancel, athleteWeight }: SinglePlanEditorProps) {
+function SinglePlanEditor({ plan, foods, onSave, onCancel, athleteWeight }: SinglePlanEditorProps) {
   const [title, setTitle] = useState(plan.title);
   const [coachNote, setCoachNote] = useState(plan.coachNote ?? "");
   const [planType, setPlanType] = useState<MealPlanType>(plan.planType ?? "fixed");
@@ -255,15 +252,8 @@ function SinglePlanEditor({ plan, onSave, onCancel, athleteWeight }: SinglePlanE
   const [expandedMeals, setExpandedMeals] = useState<Set<string>>(new Set(plan.meals.map((m) => m.id)));
   const [clipboardMeal, setClipboardMeal] = useState<Meal | null>(null);
   useEffect(() => { setClipboardMeal(getMealClipboard()); }, []);
-  const [entryAmountInputs, setEntryAmountInputs] = useState<Record<string, string>>(() => {
-    const m: Record<string, string> = {};
-    plan.meals.forEach((meal) => {
-      meal.entries.forEach((entry) => {
-        m[`${meal.id}:${entry.foodItemId}`] = String(isStückFood(entry.foodItem) ? entry.amountG / 100 : entry.amountG);
-      });
-    });
-    return m;
-  });
+  // Typed amounts keyed by meal and position (the same food may appear twice).
+  const [entryAmountInputs, setEntryAmountInputs] = useState<Record<string, string>>({});
   const [amountErrors, setAmountErrors] = useState<Record<string, boolean>>({});
   const [saveError, setSaveError] = useState("");
 
@@ -282,13 +272,7 @@ function SinglePlanEditor({ plan, onSave, onCancel, athleteWeight }: SinglePlanE
     if (d.macroInputs !== undefined) setMacroInputs(d.macroInputs);
     if (d.meals !== undefined) {
       setMeals(d.meals);
-      const m: Record<string, string> = {};
-      d.meals.forEach((meal) => {
-        meal.entries.forEach((entry) => {
-          m[`${meal.id}:${entry.foodItemId}`] = String(isStückFood(entry.foodItem) ? entry.amountG / 100 : entry.amountG);
-        });
-      });
-      setEntryAmountInputs(m);
+      setEntryAmountInputs({});
     }
     discardDraft();
   }
@@ -297,8 +281,12 @@ function SinglePlanEditor({ plan, onSave, onCancel, athleteWeight }: SinglePlanE
     setMacroInputs((prev) => ({ ...prev, [field]: value }));
   }
 
-  function getAmountKey(mealId: string, foodItemId: string) {
-    return `${mealId}:${foodItemId}`;
+  function getAmountKey(mealId: string, index: number) {
+    return `${mealId}:${index}`;
+  }
+
+  function amountText(entry: MealEntry) {
+    return String(isStückFood(entry.foodItem) ? entry.amountG / 100 : entry.amountG);
   }
 
   function toggleMeal(id: string) {
@@ -329,11 +317,6 @@ function SinglePlanEditor({ plan, onSave, onCancel, athleteWeight }: SinglePlanE
     };
     setMeals((prev) => [...prev, m]);
     setExpandedMeals((prev) => new Set([...prev, m.id]));
-    setEntryAmountInputs((prev) => {
-      const next = { ...prev };
-      m.entries.forEach((e) => { next[getAmountKey(m.id, e.foodItemId)] = String(isStückFood(e.foodItem) ? e.amountG / 100 : e.amountG); });
-      return next;
-    });
   }
 
   function moveMeal(id: string, dir: -1 | 1) {
@@ -352,19 +335,6 @@ function SinglePlanEditor({ plan, onSave, onCancel, athleteWeight }: SinglePlanE
   }
 
   function deleteMeal(id: string) {
-    const meal = meals.find((m) => m.id === id);
-    if (meal) {
-      setEntryAmountInputs((prev) => {
-        const next = { ...prev };
-        meal.entries.forEach((e) => { delete next[getAmountKey(id, e.foodItemId)]; });
-        return next;
-      });
-      setAmountErrors((prev) => {
-        const next = { ...prev };
-        meal.entries.forEach((e) => { delete next[getAmountKey(id, e.foodItemId)]; });
-        return next;
-      });
-    }
     setMeals((prev) => prev.filter((m) => m.id !== id));
   }
 
@@ -374,46 +344,47 @@ function SinglePlanEditor({ plan, onSave, onCancel, athleteWeight }: SinglePlanE
 
   function addEntry(mealId: string, entry: MealEntry) {
     setMeals((prev) => prev.map((m) => (m.id === mealId ? { ...m, entries: [...m.entries, entry] } : m)));
-    setEntryAmountInputs((prev) => ({ ...prev, [getAmountKey(mealId, entry.foodItemId)]: String(isStückFood(entry.foodItem) ? entry.amountG / 100 : entry.amountG) }));
   }
 
-  function updateEntryAmount(mealId: string, foodItemId: string, amount: number) {
+  function updateEntryAmount(mealId: string, index: number, amount: number) {
     setMeals((prev) => prev.map((m) =>
       m.id === mealId
-        ? { ...m, entries: m.entries.map((e) => e.foodItemId === foodItemId ? { ...e, amountG: amount } : e) }
+        ? { ...m, entries: m.entries.map((e, i) => i === index ? { ...e, amountG: amount } : e) }
         : m
     ));
   }
 
-  function handleAmountChange(mealId: string, foodItemId: string, value: string, isStück: boolean = false) {
-    const key = getAmountKey(mealId, foodItemId);
+  function handleAmountChange(mealId: string, index: number, value: string, isStück: boolean = false) {
+    const key = getAmountKey(mealId, index);
     setEntryAmountInputs((prev) => ({ ...prev, [key]: value }));
     setSaveError("");
     const n = parseFloat(value);
     if (!isNaN(n) && n > 0) {
       setAmountErrors((prev) => ({ ...prev, [key]: false }));
-      updateEntryAmount(mealId, foodItemId, isStück ? n * 100 : n);
+      updateEntryAmount(mealId, index, isStück ? n * 100 : n);
     } else {
       setAmountErrors((prev) => ({ ...prev, [key]: value !== "" }));
     }
   }
 
-  function deleteEntry(mealId: string, foodItemId: string) {
+  function deleteEntry(mealId: string, index: number) {
     setMeals((prev) => prev.map((m) =>
-      m.id === mealId ? { ...m, entries: m.entries.filter((e) => e.foodItemId !== foodItemId) } : m
+      m.id === mealId ? { ...m, entries: m.entries.filter((_, i) => i !== index) } : m
     ));
-    const key = getAmountKey(mealId, foodItemId);
-    setEntryAmountInputs((prev) => { const next = { ...prev }; delete next[key]; return next; });
-    setAmountErrors((prev) => { const next = { ...prev }; delete next[key]; return next; });
+    // Positions shift, so drop this meal's typed values; the fields fall back to the stored amounts.
+    const others = <T,>(map: Record<string, T>) =>
+      Object.fromEntries(Object.entries(map).filter(([k]) => !k.startsWith(`${mealId}:`)));
+    setEntryAmountInputs(others);
+    setAmountErrors(others);
   }
 
-  function handleSave() {
+  async function handleSave(): Promise<boolean> {
     const newErrors: Record<string, boolean> = {};
     let hasError = false;
     for (const meal of meals) {
-      for (const entry of meal.entries) {
-        const key = getAmountKey(meal.id, entry.foodItemId);
-        const inputStr = entryAmountInputs[key] ?? String(entry.amountG);
+      for (const [index, entry] of meal.entries.entries()) {
+        const key = getAmountKey(meal.id, index);
+        const inputStr = entryAmountInputs[key] ?? amountText(entry);
         const n = parseFloat(inputStr);
         if (isNaN(n) || n <= 0) {
           newErrors[key] = true;
@@ -424,7 +395,7 @@ function SinglePlanEditor({ plan, onSave, onCancel, athleteWeight }: SinglePlanE
     if (hasError) {
       setAmountErrors(newErrors);
       setSaveError("Bitte Menge größer als 0 eingeben.");
-      return;
+      return false;
     }
     setSaveError("");
     const parsedMacros: MacroTargets = {
@@ -434,8 +405,7 @@ function SinglePlanEditor({ plan, onSave, onCancel, athleteWeight }: SinglePlanE
       fat: parseFloat(macroInputs.fat) || 0,
       fiber: parseFloat(macroInputs.fiber) || 0,
     };
-    clearDraft();
-    onSave({
+    const ok = await onSave({
       ...plan,
       title,
       coachNote,
@@ -443,6 +413,8 @@ function SinglePlanEditor({ plan, onSave, onCancel, athleteWeight }: SinglePlanE
       macroTargets: planType === "macro_targets" ? parsedMacros : undefined,
       meals,
     });
+    if (ok) clearDraft();
+    return ok;
   }
 
   const dayMacros = calculateDayMacros(meals);
@@ -654,9 +626,9 @@ function SinglePlanEditor({ plan, onSave, onCancel, athleteWeight }: SinglePlanE
 
             {expanded && (
               <div className="p-4 flex flex-col gap-2">
-                {meal.entries.map((entry) => {
-                  const amtKey = getAmountKey(meal.id, entry.foodItemId);
-                  const amountStr = entryAmountInputs[amtKey] ?? String(entry.amountG);
+                {meal.entries.map((entry, index) => {
+                  const amtKey = getAmountKey(meal.id, index);
+                  const amountStr = entryAmountInputs[amtKey] ?? amountText(entry);
                   const hasAmountError = amountErrors[amtKey] === true;
                   const r = entry.amountG / 100;
                   const em = {
@@ -668,7 +640,7 @@ function SinglePlanEditor({ plan, onSave, onCancel, athleteWeight }: SinglePlanE
                     salt: (entry.foodItem.saltPer100g ?? 0) * r,
                   };
                   return (
-                    <div key={entry.foodItemId} className="flex items-center gap-2 py-1.5 border-b border-[#1e2d42]/60 last:border-0">
+                    <div key={`${entry.foodItemId}-${index}`} className="flex items-center gap-2 py-1.5 border-b border-[#1e2d42]/60 last:border-0">
                       <div className="flex-1 min-w-0">
                         <p className="text-sm text-[#f0f4ff] truncate">{entry.foodItem.name}</p>
                         <p className="text-xs text-[#5a7090]">
@@ -678,13 +650,13 @@ function SinglePlanEditor({ plan, onSave, onCancel, athleteWeight }: SinglePlanE
                       <div className="flex items-center gap-1.5">
                         <div className="flex flex-col items-end">
                           <input type="number" min={0} step={isStückFood(entry.foodItem) ? 1 : 10} value={amountStr}
-                            onChange={(e) => handleAmountChange(meal.id, entry.foodItemId, e.target.value, isStückFood(entry.foodItem))}
+                            onChange={(e) => handleAmountChange(meal.id, index, e.target.value, isStückFood(entry.foodItem))}
                             className={`bg-[#0f1624] border rounded-lg px-2 py-1 text-[#f0f4ff] text-xs w-16 focus:outline-none text-right transition-colors ${hasAmountError ? "border-[#ef4444] focus:border-[#ef4444]" : "border-[#1e2d42] focus:border-[#3b82f6]"}`} />
                           {hasAmountError && <span className="text-[10px] text-[#ef4444]">{">"} 0</span>}
                         </div>
                         <span className="text-xs text-[#5a7090]">{isStückFood(entry.foodItem) ? "Stück" : "g"}</span>
                         <Tooltip label="Eintrag entfernen">
-                          <button type="button" onClick={() => deleteEntry(meal.id, entry.foodItemId)} aria-label="Eintrag entfernen"
+                          <button type="button" onClick={() => deleteEntry(meal.id, index)} aria-label="Eintrag entfernen"
                             className="p-1 rounded-lg hover:bg-[#ef4444]/10 transition-colors">
                             <Trash2 size={12} className="text-[#ef4444]/50 hover:text-[#ef4444]" />
                           </button>
@@ -694,7 +666,7 @@ function SinglePlanEditor({ plan, onSave, onCancel, athleteWeight }: SinglePlanE
                   );
                 })}
 
-                <AddFoodRow onAdd={(entry) => addEntry(meal.id, entry)} />
+                <AddFoodRow foods={foods} onAdd={(entry) => addEntry(meal.id, entry)} />
 
                 <input value={meal.note ?? ""} onChange={(e) => updateMealField(meal.id, "note", e.target.value)}
                   placeholder="Notiz zur Mahlzeit (optional)"
@@ -734,7 +706,7 @@ function SinglePlanEditor({ plan, onSave, onCancel, athleteWeight }: SinglePlanE
 interface Props {
   plans: MealPlan[];
   athleteId: string;
-  onSavePlan: (plan: MealPlan) => void;
+  onSavePlan: (plan: MealPlan) => Promise<boolean | void> | void;
   onDeletePlan: (planId: string) => void;
   athleteWeight?: number;
 }
@@ -743,6 +715,12 @@ export function MealPlanEditor({ plans, athleteId, onSavePlan, onDeletePlan, ath
   const [editingId, setEditingId] = useState<string | null>(null);
   const [newPlanDraft, setNewPlanDraft] = useState<MealPlan | null>(null);
   const [expandedPlanIds, setExpandedPlanIds] = useState<Set<string>>(new Set());
+
+  const [foods, setFoods] = useState<FoodItem[]>([]);
+  useEffect(() => {
+    // Deactivated foods stay in planned meals but can't be picked any more.
+    getAllFoodItems().then((all) => setFoods(all.filter((f) => f.isActive !== false)));
+  }, []);
 
   const isCreatingNew = editingId === "new";
   const planToEdit = isCreatingNew
@@ -780,11 +758,12 @@ export function MealPlanEditor({ plans, athleteId, onSavePlan, onDeletePlan, ath
     setEditingId("new");
   }
 
-  function handleSave(plan: MealPlan) {
-    onSavePlan(plan);
+  async function handleSave(plan: MealPlan): Promise<boolean> {
+    if ((await onSavePlan(plan)) === false) return false;
     // Stay in the editor; a new plan switches to editing its saved id.
     if (isCreatingNew) setEditingId(plan.id);
     setNewPlanDraft(null);
+    return true;
   }
 
   function handleCancel() {
@@ -797,6 +776,7 @@ export function MealPlanEditor({ plans, athleteId, onSavePlan, onDeletePlan, ath
     return (
       <SinglePlanEditor
         plan={planToEdit}
+        foods={foods}
         onSave={handleSave}
         onCancel={handleCancel}
         athleteWeight={athleteWeight}

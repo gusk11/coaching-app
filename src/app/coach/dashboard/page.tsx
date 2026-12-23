@@ -1,13 +1,14 @@
 "use client";
 import { useEffect, useState, useMemo, useCallback } from "react";
 import { useRouter } from "next/navigation";
-import { loadAuth, loadAthletes, loadCheckInDone, setCheckInDone, withCheckInDone, loadLoginHelpRequests, resolveLoginHelpRequest, deleteLoginHelpRequest, approvePlanChangeRequest, rejectPlanChangeRequest, markAthleteSignupSeen } from "@/lib/store";
+import { loadAuth, getAthlete, loadAthleteList, mergeAthletes, loadCheckInDone, setCheckInDone, withCheckInDone, loadLoginHelpRequests, resolveLoginHelpRequest, deleteLoginHelpRequest, approvePlanChangeRequest, rejectPlanChangeRequest, markAthleteSignupSeen } from "@/lib/store";
 import { showToast } from "@/components/ui/Toast";
 import { Athlete, LoginHelpRequest, PlanChangeRequest } from "@/types";
 import { AppShell } from "@/components/layout/AppShell";
+import { LoadError } from "@/components/coach/LoadStates";
 import { AthleteCard } from "@/components/coach/AthleteCard";
 import { PlanChangeReviewModal } from "@/components/coach/PlanChangeReviewModal";
-import { analyzeWeek, getCheckInWeekStart, cn } from "@/lib/utils";
+import { getCheckInWeekStart, cn, todayISO, toLocalISODate } from "@/lib/utils";
 import { StatCard } from "@/components/ui/StatCard";
 import { LoadingScreen } from "@/components/ui/LoadingScreen";
 import { X, Check, Trash2, ChevronDown, Plus, Pencil } from "lucide-react";
@@ -44,22 +45,20 @@ function addTaskToStorage(athleteId: string, label: string, today: string) {
   } catch { }
 }
 
-function todayDateString(): string {
-  return new Date().toISOString().split("T")[0];
-}
-
 function getMostRecentCheckInDate(checkInDay: 0|1|2|3|4|5|6, todayDayOfWeek: number, todayStr: string): string {
   const daysAgo = (todayDayOfWeek - checkInDay + 7) % 7;
   if (daysAgo === 0) return todayStr;
-  const d = new Date(todayStr + "T12:00:00Z");
-  d.setUTCDate(d.getUTCDate() - daysAgo);
-  return d.toISOString().split("T")[0];
+  const d = new Date(todayStr + "T12:00:00");
+  d.setDate(d.getDate() - daysAgo);
+  return toLocalISODate(d);
 }
 
 export default function CoachDashboard() {
   const router = useRouter();
   const [athletes, setAthletes] = useState<Athlete[]>([]);
   const [isLoaded, setIsLoaded] = useState(false);
+  const [loadError, setLoadError] = useState(false);
+  const [loadAttempt, setLoadAttempt] = useState(0);
   const [legacyCheckInDone, setLegacyCheckInDone] = useState<Record<string, string>>({});
   const [loginHelpRequests, setLoginHelpRequests] = useState<LoginHelpRequest[]>([]);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -75,7 +74,7 @@ export default function CoachDashboard() {
   const [showHidden, setShowHidden] = useState(false);
 
   // Plan change review
-  const [reviewState, setReviewState] = useState<{ athlete: Athlete; request: PlanChangeRequest } | null>(null);
+  const [reviewState, setReviewState] = useState<{ athleteId: string; athlete: Athlete | null; request: PlanChangeRequest } | null>(null);
 
   useEffect(() => {
     try {
@@ -93,15 +92,15 @@ export default function CoachDashboard() {
     const auth = loadAuth();
     if (auth.role !== "coach") { router.replace("/login"); return; }
     setLegacyCheckInDone(loadCheckInDone());
-    Promise.all([loadAthletes(), loadLoginHelpRequests()]).then(([athletes, helpRequests]) => {
+    Promise.all([loadAthleteList(), loadLoginHelpRequests()]).then(([athletes, helpRequests]) => {
       setAthletes(athletes);
       setLoginHelpRequests(helpRequests);
       setIsLoaded(true);
-    });
-  }, [router]);
+    }).catch(() => setLoadError(true));
+  }, [router, loadAttempt]);
 
   const todayDayOfWeek = useMemo(() => new Date().getDay() as 0|1|2|3|4|5|6, []);
-  const todayStr = useMemo(() => todayDateString(), []);
+  const todayStr = useMemo(() => todayISO(), []);
 
   const visibleAthletes = useMemo(() => athletes.filter((a) => !a.isHidden), [athletes]);
   const hiddenAthletes = useMemo(() => athletes.filter((a) => a.isHidden), [athletes]);
@@ -161,7 +160,8 @@ export default function CoachDashboard() {
     setAthletes((prev) => prev.map((a) => a.id === athleteId ? { ...a, checkInDone: withCheckInDone(a, date, !isDoneNow) } : a));
     if (isDoneNow) setLegacyCheckInDone((prev) => { const n = { ...prev }; delete n[key]; return n; });
     try {
-      setAthletes(await setCheckInDone(athlete, date, !isDoneNow));
+      const updated = await setCheckInDone(athlete, date, !isDoneNow);
+      setAthletes((prev) => mergeAthletes(prev, updated));
     } catch {
       setAthletes(previous);
       showToast("Check-in konnte nicht aktualisiert werden.", "error");
@@ -177,11 +177,23 @@ export default function CoachDashboard() {
     }
   }, []);
 
+  // The list has no plan contents, so the comparison needs the full athlete.
+  async function openPlanReview(athleteId: string, request: PlanChangeRequest) {
+    setReviewState({ athleteId, athlete: null, request });
+    try {
+      const full = await getAthlete(athleteId);
+      setReviewState((s) => (s?.request.id === request.id ? { ...s, athlete: full } : s));
+    } catch {
+      setReviewState(null);
+      showToast("Planänderung konnte nicht geladen werden.", "error");
+    }
+  }
+
   async function handleApprovePlanChange() {
     if (!reviewState) return;
     try {
-      const updated = await approvePlanChangeRequest(reviewState.athlete.id, reviewState.request.id);
-      setAthletes(updated);
+      const updated = await approvePlanChangeRequest(reviewState.athleteId, reviewState.request.id);
+      setAthletes((prev) => mergeAthletes(prev, updated));
       setReviewState(null);
       showToast("Planänderung übernommen.", "success");
     } catch {
@@ -192,8 +204,8 @@ export default function CoachDashboard() {
   async function handleRejectPlanChange() {
     if (!reviewState) return;
     try {
-      const updated = await rejectPlanChangeRequest(reviewState.athlete.id, reviewState.request.id);
-      setAthletes(updated);
+      const updated = await rejectPlanChangeRequest(reviewState.athleteId, reviewState.request.id);
+      setAthletes((prev) => mergeAthletes(prev, updated));
       setReviewState(null);
       showToast("Planänderung abgelehnt.", "success");
     } catch {
@@ -332,7 +344,9 @@ export default function CoachDashboard() {
         )}
 
         {/* Athlete cards */}
-        {!isLoaded ? (
+        {loadError ? (
+          <LoadError onRetry={() => { setLoadError(false); setLoadAttempt((n) => n + 1); }} />
+        ) : !isLoaded ? (
           <LoadingScreen className="min-h-[40vh]" />
         ) : (
         <motion.div
@@ -352,7 +366,7 @@ export default function CoachDashboard() {
                 onToggleDone={(s.hasPendingCheckIn || s.isCheckInToday || s.completedAt === todayStr)
                   ? () => handleToggleDone(s.athlete.id, s.mostRecentCheckInDate)
                   : undefined}
-                onReviewPlanChange={(req) => setReviewState({ athlete: s.athlete, request: req })}
+                onReviewPlanChange={(req) => openPlanReview(s.athlete.id, req)}
                 isNewSignup={!!s.athlete.isNewSignup}
                 onSignupSeen={s.athlete.isNewSignup ? () => handleSignupSeen(s.athlete.id) : undefined}
               />
@@ -545,7 +559,15 @@ export default function CoachDashboard() {
 
       {/* Plan change review modal */}
       <AnimatePresence>
-        {reviewState && (
+        {reviewState && !reviewState.athlete && (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm"
+            onClick={() => setReviewState(null)}
+          >
+            <p className="text-sm text-[#8fa3c0]">Plan wird geladen…</p>
+          </div>
+        )}
+        {reviewState?.athlete && (
           <PlanChangeReviewModal
             athlete={reviewState.athlete}
             request={reviewState.request}

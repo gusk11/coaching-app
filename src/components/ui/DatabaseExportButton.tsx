@@ -1,11 +1,12 @@
 "use client";
 import { Download } from "lucide-react";
 import { exportAllDatabases } from "@/lib/store";
+import { todayISO } from "@/lib/utils";
 
 export function DatabaseExportButton() {
   async function handleExport() {
     const data = await exportAllDatabases();
-    const date = new Date().toISOString().slice(0, 10);
+    const date = todayISO();
     const json = JSON.stringify(data, null, 2);
     const blob = new Blob([json], { type: "application/json" });
     const url = URL.createObjectURL(blob);

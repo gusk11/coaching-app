@@ -1,4 +1,5 @@
 "use client";
+import { LoadError } from "@/components/athlete/LoadError";
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Athlete } from "@/types";
@@ -10,6 +11,7 @@ import { SeasonPlanView } from "@/components/athlete/SeasonPlanView";
 export default function AthleteSeasonPage() {
   const router = useRouter();
   const [athlete, setAthlete] = useState<Athlete | null>(null);
+  const [loadError, setLoadError] = useState(false);
 
   useEffect(() => {
     const auth = loadAuth();
@@ -18,13 +20,13 @@ export default function AthleteSeasonPage() {
       const found = athletes.find((a) => a.id === auth.athleteId);
       if (!found) { router.replace("/login"); return; }
       setAthlete(found);
-    });
+    }).catch(() => setLoadError(true));
   }, [router]);
 
   if (!athlete) {
     return (
       <AppShell role="athlete" title="Jahresplan">
-        <LoadingScreen />
+        {loadError ? <LoadError /> : <LoadingScreen />}
       </AppShell>
     );
   }

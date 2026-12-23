@@ -2,10 +2,12 @@
 import { useState, useEffect, useMemo } from "react";
 import { Athlete, VideoFeedback, ExerciseDBItem } from "@/types";
 import {
-  loadAthletes, loadVideoFeedbacks, addVideoFeedback, deleteVideoFeedback,
+  getAthlete, loadAthleteList, loadVideoFeedbacks, addVideoFeedback, deleteVideoFeedback,
   loadAuth, loadExerciseDB, linkVideoFeedbackToExercises,
   getExercisesFromAthleteTrainingPlan,
 } from "@/lib/store";
+import { LoadError } from "@/components/coach/LoadStates";
+import { LoadingScreen } from "@/components/ui/LoadingScreen";
 import { AppShell } from "@/components/layout/AppShell";
 import { useRouter } from "next/navigation";
 import { showToast } from "@/components/ui/Toast";
@@ -56,6 +58,8 @@ function AddFeedbackModal({
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [exerciseSearch, setExerciseSearch] = useState("");
   const [saving, setSaving] = useState(false);
+  const [details, setDetails] = useState<Athlete | null>(null);
+  const [detailsError, setDetailsError] = useState(false);
 
   function setField(field: string, value: string) {
     setForm((prev) => ({ ...prev, [field]: value }));
@@ -66,6 +70,14 @@ function AddFeedbackModal({
     setForm((prev) => ({ ...prev, athleteId, linkedExerciseIds: [], linkedWeeklyCheckInId: "" }));
     setErrors((prev) => ({ ...prev, athleteId: "" }));
     setExerciseSearch("");
+    loadDetails(athleteId);
+  }
+
+  // The list has no training plans, so fetch the chosen athlete.
+  function loadDetails(athleteId: string) {
+    setDetails(null);
+    setDetailsError(false);
+    if (athleteId) getAthlete(athleteId).then(setDetails).catch(() => setDetailsError(true));
   }
 
   function setCategory(value: VideoFeedback["category"]) {
@@ -83,7 +95,8 @@ function AddFeedbackModal({
   }
 
   const selectedAthlete = athletes.find((a) => a.id === form.athleteId);
-  const planExercises = getExercisesFromAthleteTrainingPlan(selectedAthlete, exercises);
+  const loadedDetails = details?.id === form.athleteId ? details : undefined;
+  const planExercises = getExercisesFromAthleteTrainingPlan(loadedDetails, exercises);
   const filteredExercises = exerciseSearch.trim()
     ? planExercises.filter((ex) => ex.name.toLowerCase().includes(exerciseSearch.toLowerCase()))
     : planExercises;
@@ -227,6 +240,12 @@ function AddFeedbackModal({
                 </label>
                 {!form.athleteId ? (
                   <p className="text-xs text-[#5a7090] px-1">Bitte zuerst einen Athleten auswählen.</p>
+                ) : detailsError ? (
+                  <button type="button" onClick={() => loadDetails(form.athleteId)} className="text-xs text-[#60a5fa] px-1 text-left">
+                    Trainingsplan konnte nicht geladen werden. Erneut versuchen
+                  </button>
+                ) : !loadedDetails ? (
+                  <p className="text-xs text-[#5a7090] px-1">Trainingsplan wird geladen…</p>
                 ) : planExercises.length === 0 ? (
                   <p className="text-xs text-[#5a7090] px-1">Keine Übungen im Trainingsplan gefunden.</p>
                 ) : (
@@ -336,6 +355,9 @@ export default function CoachVideoFeedbacks() {
   const [feedbacks, setFeedbacks] = useState<VideoFeedback[]>([]);
   const [exercises, setExercises] = useState<ExerciseDBItem[]>([]);
   const [showModal, setShowModal] = useState(false);
+  const [isLoaded, setIsLoaded] = useState(false);
+  const [loadError, setLoadError] = useState(false);
+  const [loadAttempt, setLoadAttempt] = useState(0);
 
   // Filter state
   const [filterAthleteId, setFilterAthleteId] = useState("");
@@ -346,12 +368,13 @@ export default function CoachVideoFeedbacks() {
   useEffect(() => {
     const auth = loadAuth();
     if (auth.role !== "coach") { router.replace("/login"); return; }
-    Promise.all([loadAthletes(), loadVideoFeedbacks(), loadExerciseDB()]).then(([aths, fbs, exs]) => {
+    Promise.all([loadAthleteList(), loadVideoFeedbacks(), loadExerciseDB()]).then(([aths, fbs, exs]) => {
       setAthletes(aths);
       setFeedbacks(fbs);
       setExercises(exs);
-    });
-  }, [router]);
+      setIsLoaded(true);
+    }).catch(() => setLoadError(true));
+  }, [router, loadAttempt]);
 
   const filteredFeedbacks = useMemo(() => {
     return feedbacks.filter((fb) => {
@@ -403,6 +426,16 @@ export default function CoachVideoFeedbacks() {
 
   function formatDate(iso: string) {
     return new Date(iso + "T12:00:00").toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit", year: "numeric" });
+  }
+
+  if (!isLoaded) {
+    return (
+      <AppShell role="coach" title="Video Feedbacks">
+        {loadError
+          ? <LoadError onRetry={() => { setLoadError(false); setLoadAttempt((n) => n + 1); }} />
+          : <LoadingScreen />}
+      </AppShell>
+    );
   }
 
   return (

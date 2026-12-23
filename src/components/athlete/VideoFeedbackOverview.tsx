@@ -5,6 +5,7 @@ import { loadVideoFeedbacks, markVideoFeedbackSeen } from "@/lib/store";
 import { VideoFeedbackCategoryBadge } from "@/components/ui/VideoFeedbackCategoryBadge";
 import { Video, ExternalLink, Search, X } from "lucide-react";
 import { cn, sanitizeHref } from "@/lib/utils";
+import { LoadError } from "@/components/athlete/LoadError";
 
 const CATEGORY_FILTERS: { value: VideoFeedback["category"] | ""; label: string }[] = [
   { value: "", label: "Alle" },
@@ -16,6 +17,7 @@ const CATEGORY_FILTERS: { value: VideoFeedback["category"] | ""; label: string }
 export function VideoFeedbackOverview({ athleteId }: { athleteId: string }) {
   const [feedbacks, setFeedbacks] = useState<VideoFeedback[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(false);
   const [filterCategory, setFilterCategory] = useState<VideoFeedback["category"] | "">("");
   const [filterDate, setFilterDate] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
@@ -23,6 +25,7 @@ export function VideoFeedbackOverview({ athleteId }: { athleteId: string }) {
   useEffect(() => {
     loadVideoFeedbacks(athleteId)
       .then(setFeedbacks)
+      .catch(() => setLoadError(true))
       .finally(() => setLoading(false));
   }, [athleteId]);
 
@@ -54,6 +57,8 @@ export function VideoFeedbackOverview({ athleteId }: { athleteId: string }) {
       day: "2-digit", month: "2-digit", year: "numeric",
     });
   }
+
+  if (loadError) return <LoadError />;
 
   if (loading) {
     return (

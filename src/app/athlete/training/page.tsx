@@ -1,8 +1,9 @@
 "use client";
+import { LoadError } from "@/components/athlete/LoadError";
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Athlete, TrainingPlan, TrainingLog } from "@/types";
-import { loadAuth, loadAthletes, saveTrainingLog, loadVideoFeedbacks, markVideoFeedbackSeen, setActiveTrainingPlan, buildRepeatSession, saveActiveSession } from "@/lib/store";
+import { loadAuth, loadAthletes, saveTrainingLog, loadVideoFeedbacks, markVideoFeedbackSeen, setActiveTrainingPlan, buildRepeatSession, loadActiveSession, saveActiveSession } from "@/lib/store";
 import { showToast } from "@/components/ui/Toast";
 import { AppShell } from "@/components/layout/AppShell";
 import { TrainingAccordion } from "@/components/athlete/TrainingAccordion";
@@ -22,6 +23,7 @@ type Tab = "log" | "plan" | "progress" | "feedback";
 export default function AthleteTraining() {
   const router = useRouter();
   const [athlete, setAthlete] = useState<Athlete | null>(null);
+  const [loadError, setLoadError] = useState(false);
   const [tab, setTab] = useState<Tab>("log");
   const [videoFeedbacks, setVideoFeedbacks] = useState<VideoFeedback[]>([]);
 
@@ -32,14 +34,14 @@ export default function AthleteTraining() {
       const found = athletes.find((a) => a.id === auth.athleteId);
       if (!found) { router.replace("/login"); return; }
       setAthlete(found);
-      loadVideoFeedbacks(auth.athleteId!).then(setVideoFeedbacks);
-    });
+      loadVideoFeedbacks(auth.athleteId!).then(setVideoFeedbacks).catch(() => {});
+    }).catch(() => setLoadError(true));
   }, [router]);
 
   if (!athlete) {
     return (
       <AppShell role="athlete" title="Trainingstracker">
-        <LoadingScreen />
+        {loadError ? <LoadError /> : <LoadingScreen />}
       </AppShell>
     );
   }
@@ -51,8 +53,10 @@ export default function AthleteTraining() {
       const updated = await saveTrainingLog(athlete!.id, log);
       setAthlete(updated.find((a) => a.id === athlete!.id)!);
       showToast("Training gespeichert.", "success");
+      return true;
     } catch {
       showToast("Fehler beim Speichern. Bitte erneut versuchen.", "error");
+      return false;
     }
   }
 
@@ -63,6 +67,8 @@ export default function AthleteTraining() {
 
   async function handleSetActiveTrainingPlan(planId: string) {
     if (!athlete) return;
+    if (loadActiveSession()?.athleteId === athlete.id &&
+      !window.confirm("Du hast ein laufendes Training. Trotzdem den Plan wechseln? Das Training bleibt erhalten.")) return;
     try {
       const updated = await setActiveTrainingPlan(athlete.id, planId);
       setAthlete(updated.find((a) => a.id === athlete!.id) ?? null);
@@ -75,14 +81,22 @@ export default function AthleteTraining() {
       const trainingPlans = (prev.trainingPlans ?? (prev.trainingPlan ? [prev.trainingPlan] : [])).map(
         (p) => (p.id === updatedPlan.id ? updatedPlan : p)
       );
-      return { ...prev, trainingPlan: updatedPlan, trainingPlans };
+      const trainingPlan = prev.trainingPlan?.id === updatedPlan.id ? updatedPlan : prev.trainingPlan;
+      return { ...prev, trainingPlan, trainingPlans };
     });
   }
 
   function handleRepeatLog(log: TrainingLog) {
     if (!athlete) return;
-    const session = buildRepeatSession(athlete.id, log, today);
-    saveActiveSession(session);
+    const dayExists = !!athlete.trainingPlan && [athlete.trainingPlan, ...(athlete.trainingPlans ?? [])]
+      .some((p) => p.days.some((d) => d.id === log.trainingDayId));
+    if (!dayExists) {
+      showToast(`„${log.trainingDayName}“ ist nicht mehr in deinem Trainingsplan.`, "error");
+      return;
+    }
+    if (loadActiveSession()?.athleteId === athlete.id &&
+      !window.confirm("Es läuft bereits ein Training. Verwerfen und dieses neu starten?")) return;
+    saveActiveSession(buildRepeatSession(athlete.id, log, today));
     setTab("log");
   }
 
@@ -129,6 +143,7 @@ export default function AthleteTraining() {
               {athlete.trainingPlan ? (
                 <TrainingLogger
                   trainingPlan={athlete.trainingPlan}
+                  allPlans={athlete.trainingPlans}
                   existingLogs={athlete.trainingLogs ?? []}
                   today={today}
                   athleteId={athlete.id}

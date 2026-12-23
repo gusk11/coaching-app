@@ -1,21 +1,25 @@
 "use client";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import dynamic from "next/dynamic";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { ArrowLeft, Check, ChevronDown, Eye, Images, Pencil, Send } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
 import { LoadingScreen } from "@/components/ui/LoadingScreen";
 import { showToast } from "@/components/ui/Toast";
-import { PhotoComparison, PhotoPairViewer } from "@/components/coach/PhotoComparison";
-import { ProgressAnalytics } from "@/components/coach/ProgressAnalytics";
-import { SeasonPlanEditor } from "@/components/coach/SeasonPlanEditor";
+import { LoadError, LoadPlaceholder } from "@/components/coach/LoadStates";
 import { GeneralPlansView } from "@/components/coach/GeneralPlansView";
 import { DailyCheckDetailBody } from "@/components/coach/DailyCheckDetailModal";
 import { WeeklyCheckDetailBody } from "@/components/coach/WeeklyCheckDetailModal";
-import { addVideoFeedback, loadAthletes, loadAuth, setCheckInDone, updateAthlete } from "@/lib/store";
+import { addVideoFeedback, getAthlete, loadAuth, setCheckInDone, updateAthlete } from "@/lib/store";
 import { useAutosave } from "@/lib/useAutosave";
 import { usePlanHandlers } from "@/lib/usePlanHandlers";
 import { cn, getCheckInWeekStart, todayISO } from "@/lib/utils";
 import { Athlete } from "@/types";
+
+const PhotoComparison = dynamic(() => import("@/components/coach/PhotoComparison").then((m) => m.PhotoComparison), { loading: LoadPlaceholder });
+const PhotoPairViewer = dynamic(() => import("@/components/coach/PhotoComparison").then((m) => m.PhotoPairViewer), { loading: LoadPlaceholder });
+const ProgressAnalytics = dynamic(() => import("@/components/coach/ProgressAnalytics").then((m) => m.ProgressAnalytics), { loading: LoadPlaceholder });
+const SeasonPlanEditor = dynamic(() => import("@/components/coach/SeasonPlanEditor").then((m) => m.SeasonPlanEditor), { loading: LoadPlaceholder });
 
 const fmtDate = (iso: string) => new Date(iso + "T12:00:00").toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit", year: "numeric" });
 
@@ -26,16 +30,15 @@ export default function CheckInWorkspacePage() {
   const [athlete, setAthlete] = useState<Athlete | null>(null);
   const [photoDates, setPhotoDates] = useState<string[]>([]);
   const [finishing, setFinishing] = useState(false);
+  const [loadError, setLoadError] = useState(false);
+  const [loadAttempt, setLoadAttempt] = useState(0);
+  const flushNotes = useRef<(() => Promise<void>) | null>(null);
   const planHandlers = usePlanHandlers(athlete, setAthlete);
 
   useEffect(() => {
     if (loadAuth().role !== "coach") { router.replace("/login"); return; }
-    loadAthletes().then((all) => {
-      const found = all.find((a) => a.id === id);
-      if (!found) { router.replace("/coach/dashboard"); return; }
-      setAthlete(found);
-    });
-  }, [router, id]);
+    getAthlete(id).then(setAthlete).catch(() => setLoadError(true));
+  }, [router, id, loadAttempt]);
 
   const weekStart = athlete ? getCheckInWeekStart(date, athlete.checkInDay) : date;
   const weekly = useMemo(
@@ -47,6 +50,7 @@ export default function CheckInWorkspacePage() {
     if (!athlete || finishing) return;
     setFinishing(true);
     try {
+      await flushNotes.current?.();
       await setCheckInDone(athlete, date, true);
       showToast("Check-in als erledigt markiert.", "success");
       router.push("/coach/dashboard");
@@ -59,7 +63,9 @@ export default function CheckInWorkspacePage() {
   if (!athlete) {
     return (
       <AppShell role="coach">
-        <LoadingScreen />
+        {loadError
+          ? <LoadError onRetry={() => { setLoadError(false); setLoadAttempt((n) => n + 1); }} />
+          : <LoadingScreen />}
       </AppShell>
     );
   }
@@ -91,7 +97,7 @@ export default function CheckInWorkspacePage() {
             </div>
             <div className="flex justify-end">{finishButton}</div>
           </div>
-          <NotesPanel athlete={athlete} onSaved={setAthlete} />
+          <NotesPanel athlete={athlete} onSaved={setAthlete} flushRef={flushNotes} />
         </div>
 
         {/* 2: comparison photos */}
@@ -119,7 +125,16 @@ export default function CheckInWorkspacePage() {
           <VideoPanel athlete={athlete} weekLabel={fmtDate(date)} weeklyId={weekly?.id} />
         </Panel>
         <Panel title="Jahresplan" defaultOpen={false}>
-          <SeasonPlanEditor athlete={athlete} />
+          <SeasonPlanEditor
+            athlete={athlete}
+            onSaved={async () => {
+              try {
+                setAthlete(await getAthlete(athlete.id));
+              } catch {
+                showToast("Ansicht konnte nicht aktualisiert werden.", "error");
+              }
+            }}
+          />
         </Panel>
         <Panel title="Pläne" defaultOpen={false}>
           <GeneralPlansView athlete={athlete} {...planHandlers} />
@@ -150,14 +165,27 @@ function Panel({ title, defaultOpen = true, children }: { title: string; default
   );
 }
 
-function NotesPanel({ athlete, onSaved }: { athlete: Athlete; onSaved: (a: Athlete) => void }) {
+function NotesPanel({ athlete, onSaved, flushRef }: {
+  athlete: Athlete;
+  onSaved: (a: Athlete) => void;
+  flushRef: RefObject<(() => Promise<void>) | null>;
+}) {
   const [text, setText] = useState(athlete.coachNote ?? "");
+  const savedText = useRef(athlete.coachNote ?? "");
   const save = useCallback(async (value: string) => {
     const rows = await updateAthlete(athlete.id, { coachNote: value });
+    savedText.current = value;
     const fresh = rows.find((a) => a.id === athlete.id);
     if (fresh) onSaved(fresh);
   }, [athlete.id, onSaved]);
-  const { status } = useAutosave({ value: text, save, isValid: true });
+  const { status, flush } = useAutosave({ value: text, save, isValid: true });
+  // "Weekly Check beendet" must not finish while notes are unsaved; a failure aborts it.
+  useEffect(() => {
+    flushRef.current = async () => {
+      await flush();
+      if (text !== savedText.current) throw new Error("Notizen nicht gespeichert");
+    };
+  }, [flushRef, flush, text]);
   return (
     <section className="rounded-2xl bg-[#0d1526] border border-[#1e2d42] p-4 flex flex-col gap-2">
       <div className="flex items-center justify-between">

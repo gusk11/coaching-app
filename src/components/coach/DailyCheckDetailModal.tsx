@@ -214,7 +214,7 @@ function MealDetails({ ci, athlete }: { ci: DailyCheckIn; athlete: Athlete }) {
                   <span className="text-[10px] text-[#5a7090]">{Math.round(macros.kcal)} kcal</span>
                 </div>
                 <div className="divide-y divide-[#1e2d42]">
-                  {meal.entries.map(entry => {
+                  {meal.entries.map((entry, index) => {
                     const r = entry.amountG / 100;
                     const em = {
                       kcal: entry.foodItem.kcalPer100g * r,
@@ -225,7 +225,7 @@ function MealDetails({ ci, athlete }: { ci: DailyCheckIn; athlete: Athlete }) {
                       salt: (entry.foodItem.saltPer100g ?? 0) * r,
                     };
                     return (
-                      <div key={entry.foodItemId} className="px-3 py-2">
+                      <div key={`${entry.foodItemId}-${index}`} className="px-3 py-2">
                         <div className="flex items-center justify-between mb-0.5">
                           <span className="text-xs text-[#f0f4ff]">{entry.foodItem.name}</span>
                           <span className="text-xs text-[#8fa3c0]">{Math.round(entry.amountG)} g</span>
@@ -307,7 +307,7 @@ export function DailyCheckDetailBody({ ci, athlete, collapsible = false }: { ci:
         </CheckInSection>
 
         <CheckInSection title="Schlaf">
-          <CheckInRow label="Schlafdauer" value={`${ci.sleepHours} h`} />
+          <CheckInRow label="Schlafdauer" value={ci.sleepHours ? `${ci.sleepHours} h` : "–"} />
           <ReadOnlySlider label="Schlafqualität" value={ci.sleepQuality} />
           <CheckInRow label="Schlafscore" value={ci.sleepScore != null ? `${ci.sleepScore} / 100` : "–"} />
         </CheckInSection>
@@ -331,7 +331,7 @@ export function DailyCheckDetailBody({ ci, athlete, collapsible = false }: { ci:
         </CheckInSection>
 
         <CheckInSection title="Bewegung">
-          <CheckInRow label="Schritte" value={ci.steps.toLocaleString("de-DE")} />
+          <CheckInRow label="Schritte" value={ci.steps ? ci.steps.toLocaleString("de-DE") : "–"} />
           <CheckInRow label="Training absolviert" value={ci.training ? "Ja" : "Nein"} />
           <ReadOnlySlider
             label="Trainingsqualität"

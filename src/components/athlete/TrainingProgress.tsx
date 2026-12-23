@@ -1,6 +1,7 @@
 "use client";
 import { useState, useMemo, useEffect } from "react";
 import { TrainingLog, TrainingExerciseLog, TrainingSetLog } from "@/types";
+import { todayISO } from "@/lib/utils";
 import { TrendingUp, TrendingDown, Minus, ChevronDown } from "lucide-react";
 
 interface Props {
@@ -286,7 +287,7 @@ export function TrainingProgress({ trainingLogs, mode = "athlete" }: Props) {
   );
 
   const weeklyStats = useMemo((): WeekStats[] => {
-    const today = new Date().toISOString().slice(0, 10);
+    const today = todayISO();
     const thisMonday = getMondayISO(today);
     const thisSunday = addDays(thisMonday, 6);
     const fourWeeksAgo = addDays(thisMonday, -21);

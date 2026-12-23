@@ -1,24 +1,22 @@
 "use client";
 import { useEffect, useState, useMemo } from "react";
+import dynamic from "next/dynamic";
 import { useRouter, useParams } from "next/navigation";
-import { loadAuth, loadAthletes, updateAthlete, updateAthleteCredentials, deleteAthlete, setAthleteHidden, updateDailyCheckIn, updateWeeklyCheckIn, deleteDailyCheckIn, deleteWeeklyCheckIn, updateAthleteProfile, approvePlanChangeRequest, rejectPlanChangeRequest, exportAthleteQuestionnaireData } from "@/lib/store";
+import { loadAuth, getAthlete, updateAthlete, updateAthleteCredentials, deleteAthlete, setAthleteHidden, updateDailyCheckIn, updateWeeklyCheckIn, deleteDailyCheckIn, deleteWeeklyCheckIn, updateAthleteProfile, approvePlanChangeRequest, rejectPlanChangeRequest } from "@/lib/store";
 import { showToast } from "@/components/ui/Toast";
-import { Athlete, AthleteProfile, GoalType, MealPlan, TrainingPlan, PlanChangeRequest } from "@/types";
+import { Athlete, AthleteProfile, GoalType, PlanChangeRequest } from "@/types";
 import { AppShell } from "@/components/layout/AppShell";
 import { StatCard } from "@/components/ui/StatCard";
 import { ProgressBar } from "@/components/ui/ProgressBar";
 import { LoadingScreen } from "@/components/ui/LoadingScreen";
-import { MealPlanView } from "@/components/athlete/MealPlanView";
-import { TrainingAccordion } from "@/components/athlete/TrainingAccordion";
 import { AthleteProfileEditor } from "@/components/coach/AthleteProfileEditor";
 import { GeneralPlansView } from "@/components/coach/GeneralPlansView";
 import { usePlanHandlers } from "@/lib/usePlanHandlers";
-import { SeasonPlanEditor } from "@/components/coach/SeasonPlanEditor";
 import { activePhase, phaseTypeLabel, ratePct } from "@/lib/seasonUtils";
-import { AthleteDataExport } from "@/components/coach/AthleteDataExport";
-import { AthleteExportPanel } from "@/components/coach/AthleteExportPanel";
+import { AthleteExportDialog } from "@/components/coach/AthleteExportDialog";
+import { PlanChangeReviewModal } from "@/components/coach/PlanChangeReviewModal";
+import { LoadError, LoadPlaceholder } from "@/components/coach/LoadStates";
 import { CheckInConfigEditor } from "@/components/coach/CheckInConfigEditor";
-import { ProgressAnalytics } from "@/components/coach/ProgressAnalytics";
 import { TrainingProgressView } from "@/components/athlete/TrainingProgressView";
 import { DailyCheckDetailModal } from "@/components/coach/DailyCheckDetailModal";
 import { WeeklyCheckDetailModal } from "@/components/coach/WeeklyCheckDetailModal";
@@ -28,14 +26,16 @@ import { Badge } from "@/components/ui/Badge";
 import { DailyCheckIn, WeeklyCheckIn } from "@/types";
 import {
   analyzeWeek, calculateDistanceToGoal, calculateGoalProgressPercent,
-  getGoalLabel, getGoalColor, getTrendIcon, getTrendColor, normalizeNutritionStatus, resolveAthleteWeight,
+  getGoalLabel, getGoalColor, getTrendIcon, getTrendColor, normalizeNutritionStatus,
 } from "@/lib/utils";
 import { cn } from "@/lib/utils";
-import { ArrowLeft, Pencil, Check, X, Trash2, ChevronDown, Download, EyeOff, Eye } from "lucide-react";
+import { ArrowLeft, Pencil, Check, X, Trash2, ChevronDown, EyeOff, Eye } from "lucide-react";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { motion, AnimatePresence } from "framer-motion";
 import { tabContentTransition, listContainer, listItem } from "@/lib/motion";
 
+const SeasonPlanEditor = dynamic(() => import("@/components/coach/SeasonPlanEditor").then((m) => m.SeasonPlanEditor), { loading: LoadPlaceholder });
+const ProgressAnalytics = dynamic(() => import("@/components/coach/ProgressAnalytics").then((m) => m.ProgressAnalytics), { loading: LoadPlaceholder });
 
 const TABS = ["Übersicht", "Check-ins", "Fortschritt", "Pläne", "Jahresplan"] as const;
 type Tab = (typeof TABS)[number];
@@ -52,6 +52,8 @@ export default function CoachAthletePage() {
   const router = useRouter();
   const { id } = useParams<{ id: string }>();
   const [athlete, setAthlete] = useState<Athlete | null>(null);
+  const [loadError, setLoadError] = useState(false);
+  const [loadAttempt, setLoadAttempt] = useState(0);
   const [tab, setTab] = useState<Tab>("Übersicht");
   const [checkInSubTab, setCheckInSubTab] = useState<CheckInSubTab>("daily");
   const [selectedDailyCI, setSelectedDailyCI] = useState<DailyCheckIn | null>(null);
@@ -100,16 +102,14 @@ export default function CoachAthletePage() {
   useEffect(() => {
     const auth = loadAuth();
     if (auth.role !== "coach") { router.replace("/login"); return; }
-    loadAthletes().then((athletes) => {
-      const found = athletes.find((a) => a.id === id);
-      if (!found) { router.replace("/coach/dashboard"); return; }
+    getAthlete(id).then((found) => {
       setAthlete(found);
       setEditGoalType(found.goalType);
       setEditGoalText(found.goalText ?? "");
       setEditCoachNote(found.coachNote);
       setEditVisibleNote(found.visibleNote);
-    });
-  }, [router, id]);
+    }).catch(() => setLoadError(true));
+  }, [router, id, loadAttempt]);
 
   const planHandlers = usePlanHandlers(athlete, setAthlete);
   const analysis = useMemo(() => athlete ? analyzeWeek(athlete) : null, [athlete]);
@@ -129,7 +129,7 @@ export default function CoachAthletePage() {
   const trendColor = useMemo(() => athlete && analysis ? getTrendColor(analysis.trend, athlete.goalType) : "text-[#8fa3c0]", [analysis, athlete]);
   const trendPercent = useMemo(() => {
     if (!analysis || !athlete) return null;
-    return analysis.currentWeekAvg > 0 && analysis.previousWeekAvg > 0 && athlete.currentWeight > 0
+    return analysis.changeKg !== null && athlete.currentWeight > 0
       ? Math.round((analysis.changeKg / athlete.currentWeight) * 10000) / 100
       : null;
   }, [analysis, athlete]);
@@ -145,33 +145,39 @@ export default function CoachAthletePage() {
   if (!athlete) {
     return (
       <AppShell role="coach">
-        <LoadingScreen />
+        {loadError
+          ? <LoadError onRetry={() => { setLoadError(false); setLoadAttempt((n) => n + 1); }} />
+          : <LoadingScreen />}
       </AppShell>
     );
   }
 
 
-  async function handleUpdateDailyCheckIn(data: Omit<DailyCheckIn, "id" | "athleteId">) {
-    if (!editDailyCI) return;
+  async function handleUpdateDailyCheckIn(data: Omit<DailyCheckIn, "id" | "athleteId">): Promise<boolean> {
+    if (!editDailyCI) return false;
     try {
       const updated = await updateDailyCheckIn(athlete!.id, editDailyCI.id, data);
       setAthlete(updated.find((a) => a.id === athlete!.id)!);
       setEditDailyCI(null);
       showToast("Daily Check-in gespeichert.", "success");
+      return true;
     } catch {
       showToast("Fehler beim Speichern. Bitte erneut versuchen.", "error");
+      return false;
     }
   }
 
-  async function handleUpdateWeeklyCheckIn(data: Omit<WeeklyCheckIn, "id" | "athleteId">) {
-    if (!editWeeklyCI) return;
+  async function handleUpdateWeeklyCheckIn(data: Omit<WeeklyCheckIn, "id" | "athleteId">): Promise<boolean> {
+    if (!editWeeklyCI) return false;
     try {
       const updated = await updateWeeklyCheckIn(athlete!.id, editWeeklyCI.id, data);
       setAthlete(updated.find((a) => a.id === athlete!.id)!);
       setEditWeeklyCI(null);
       showToast("Weekly Check-in gespeichert.", "success");
+      return true;
     } catch {
       showToast("Fehler beim Speichern. Bitte erneut versuchen.", "error");
+      return false;
     }
   }
 
@@ -299,21 +305,6 @@ export default function CoachAthletePage() {
     }
   }
 
-  async function handleDownloadQuestionnaire() {
-    try {
-      const data = await exportAthleteQuestionnaireData(athlete!.id);
-      const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `fragebogen_${athlete!.name.replace(/\s+/g, "_")}.json`;
-      a.click();
-      URL.revokeObjectURL(url);
-    } catch {
-      showToast("Export fehlgeschlagen.", "error");
-    }
-  }
-
   function handleUpdateTrainingLogs(athletes: Athlete[]) {
     const updated = athletes.find((a) => a.id === athlete!.id);
     if (updated) setAthlete(updated);
@@ -347,7 +338,7 @@ export default function CoachAthletePage() {
   function openCredentialEdit() {
     setEditCredName(athlete!.name);
     setEditCredEmail(athlete!.email ?? "");
-    setEditCredPin(athlete!.pin);
+    setEditCredPin("");
     setEditCredError("");
     setEditingCredentials(true);
   }
@@ -355,7 +346,8 @@ export default function CoachAthletePage() {
   async function saveCredentials() {
     setEditCredError("");
     if (!editCredName.trim()) { setEditCredError("Name darf nicht leer sein."); return; }
-    if (!editCredPin.trim()) { setEditCredError("PIN darf nicht leer sein."); return; }
+    const pin = editCredPin.trim();
+    if (pin && pin.length < 4) { setEditCredError("Die PIN braucht mindestens 4 Zeichen."); return; }
     if (editCredEmail.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(editCredEmail.trim())) {
       setEditCredError("Ungültiges E-Mail-Format."); return;
     }
@@ -364,7 +356,7 @@ export default function CoachAthletePage() {
       const updated = await updateAthleteCredentials(athlete!.id, {
         name: editCredName,
         email: editCredEmail || undefined,
-        pin: editCredPin,
+        pin: pin || undefined,
       });
       setAthlete(updated.find((a) => a.id === athlete!.id)!);
       setEditingCredentials(false);
@@ -541,7 +533,7 @@ export default function CoachAthletePage() {
                 <span className="text-xs font-medium text-[#5a7090] uppercase tracking-widest">Wochentrend</span>
                 <div className={cn("flex items-baseline gap-1 mt-1 flex-wrap", trendColor)}>
                   <span className="text-xl font-bold leading-none">
-                    {getTrendIcon(analysis!.trend)} {analysis!.changeKg > 0 ? "+" : ""}{analysis!.changeKg} kg
+                    {getTrendIcon(analysis!.trend)} {analysis!.changeKg === null ? "–" : `${analysis!.changeKg > 0 ? "+" : ""}${analysis!.changeKg} kg`}
                   </span>
                   {trendPercent !== null && (
                     <span className="text-sm font-semibold">
@@ -792,20 +784,7 @@ export default function CoachAthletePage() {
               );
             })()}
 
-            {/* Fragebogen-Download */}
-            {athlete.profile && (
-              <button
-                type="button"
-                onClick={handleDownloadQuestionnaire}
-                className="flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-[#141d2e] border border-[#1e2d42] text-xs font-medium text-[#8fa3c0] hover:border-[#3b82f6]/40 hover:text-[#60a5fa] transition-colors self-start"
-              >
-                <Download size={13} />
-                Fragebogen als JSON herunterladen
-              </button>
-            )}
-
-            {/* Athletendaten-Export */}
-            <AthleteDataExport athleteId={athlete.id} athleteName={athlete.name} />
+            <AthleteExportDialog athlete={athlete} />
 
             {/* Athlete profile (formerly own tab) */}
             <AthleteProfileEditor
@@ -853,10 +832,6 @@ export default function CoachAthletePage() {
                     <span className="text-[#5a7090]">E-Mail</span>
                     <span className="text-[#f0f4ff] font-mono text-xs">{athlete.email || "–"}</span>
                   </div>
-                  <div className="flex justify-between items-center py-2 border-b border-[#1e2d42]">
-                    <span className="text-[#5a7090]">PIN</span>
-                    <span className="text-[#f0f4ff] font-mono tracking-widest">{athlete.pin}</span>
-                  </div>
                   <div className="flex justify-between items-center py-2">
                     <span className="text-[#5a7090]">Athleten-ID</span>
                     <span className="text-[#f0f4ff] font-mono tracking-widest">{athlete.athleteNumber || "–"}</span>
@@ -884,11 +859,12 @@ export default function CoachAthletePage() {
                     />
                   </div>
                   <div className="flex flex-col gap-1.5">
-                    <label className="text-xs text-[#5a7090]">PIN *</label>
+                    <label className="text-xs text-[#5a7090]">Neue PIN setzen</label>
                     <input
                       value={editCredPin}
                       onChange={(e) => setEditCredPin(e.target.value)}
-                      placeholder="PIN"
+                      placeholder="Leer lassen = unverändert"
+                      autoComplete="off"
                       className="bg-[#0f1624] border border-[#1e2d42] rounded-xl px-3 py-2 text-[#f0f4ff] text-sm font-mono focus:outline-none focus:border-[#3b82f6] transition-colors"
                     />
                   </div>
@@ -1105,11 +1081,11 @@ export default function CoachAthletePage() {
                         </div>
                         <div className="flex flex-col gap-0.5">
                           <span className="text-[#5a7090]">Schlaf</span>
-                          <span className="text-[#f0f4ff]">{ci.sleepHours}h</span>
+                          <span className="text-[#f0f4ff]">{ci.sleepHours ? `${ci.sleepHours}h` : "–"}</span>
                         </div>
                         <div className="flex flex-col gap-0.5">
                           <span className="text-[#5a7090]">Schritte</span>
-                          <span className="text-[#f0f4ff]">{ci.steps.toLocaleString()}</span>
+                          <span className="text-[#f0f4ff]">{ci.steps ? ci.steps.toLocaleString("de-DE") : "–"}</span>
                         </div>
                         <div className="flex flex-col gap-0.5">
                           <span className="text-[#5a7090]">Training</span>
@@ -1265,13 +1241,6 @@ export default function CoachAthletePage() {
           <motion.div key="Fortschritt" variants={tabContentTransition} initial="hidden" animate="visible" exit="exit" className="flex flex-col gap-4">
             <ProgressAnalytics checkIns={athlete.dailyCheckIns} seasonPlan={athlete.seasonPlan} />
 
-            <AthleteExportPanel
-              athleteId={athlete.id}
-              athleteName={athlete.name}
-              dailyCheckIns={athlete.dailyCheckIns ?? []}
-              weeklyCheckIns={athlete.weeklyCheckIns ?? []}
-            />
-
             {/* Trainingsfortschritt */}
             <div className="flex flex-col gap-3">
               <p className="text-sm font-semibold text-[#f0f4ff]">Trainingsfortschritt</p>
@@ -1290,9 +1259,11 @@ export default function CoachAthletePage() {
             <SeasonPlanEditor
               athlete={athlete}
               onSaved={async () => {
-                const updated = await import("@/lib/store").then((s) => s.loadAthletes());
-                const found = updated.find((a) => a.id === athlete.id);
-                if (found) setAthlete(found);
+                try {
+                  setAthlete(await getAthlete(athlete.id));
+                } catch {
+                  showToast("Ansicht konnte nicht aktualisiert werden.", "error");
+                }
               }}
             />
           </motion.div>
@@ -1405,6 +1376,7 @@ export default function CoachAthletePage() {
                   athlete={athlete}
                   initialValues={editWeeklyCI}
                   isEdit
+                  weekStartOverride={editWeeklyCI.weekStart}
                   onSubmit={handleUpdateWeeklyCheckIn}
                 />
               </div>
@@ -1415,64 +1387,13 @@ export default function CoachAthletePage() {
       {/* Plan change request review modal */}
       <AnimatePresence>
         {reviewingRequest && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 backdrop-blur-sm"
-            onClick={(e) => { if (e.target === e.currentTarget) setReviewingRequest(null); }}
-          >
-            <motion.div
-              initial={{ y: "100%" }}
-              animate={{ y: 0 }}
-              exit={{ y: "100%" }}
-              transition={{ type: "spring", damping: 30, stiffness: 300 }}
-              className="w-full max-w-lg max-h-[92vh] overflow-y-auto rounded-t-3xl bg-[#0d1526] border-t border-[#1e2d42] pb-8"
-            >
-              <div className="sticky top-0 z-10 bg-[#0d1526] flex items-center justify-between px-5 pt-4 pb-3 border-b border-[#1e2d42]">
-                <div>
-                  <p className="text-[10px] text-[#f59e0b] uppercase tracking-wider mb-0.5">Planänderungsvorschlag</p>
-                  <p className="text-sm font-semibold text-[#f0f4ff]">
-                    {reviewingRequest.planType === "training" ? "Trainingsplan" : "Ernährungsplan"} ·{" "}
-                    {new Date(reviewingRequest.createdAt).toLocaleDateString("de-DE", { day: "2-digit", month: "short", year: "numeric" })}
-                  </p>
-                </div>
-                <button onClick={() => setReviewingRequest(null)} className="p-2 rounded-xl text-[#5a7090] hover:text-[#f0f4ff] hover:bg-[#1e2d42] transition-all">
-                  <X size={18} />
-                </button>
-              </div>
-
-              <div className="px-4 pt-4 flex flex-col gap-4">
-                <p className="text-xs text-[#5a7090]">Vorgeschlagener Plan von {athlete.name}:</p>
-
-                {reviewingRequest.planType === "training" ? (
-                  <TrainingAccordion plans={[reviewingRequest.proposedPlan as TrainingPlan]} />
-                ) : (
-                  <MealPlanView
-                    plans={[reviewingRequest.proposedPlan as MealPlan]}
-                    athleteWeight={resolveAthleteWeight(athlete)}
-                  />
-                )}
-
-                <div className="flex gap-2 pt-2">
-                  <button
-                    type="button"
-                    onClick={() => handleRejectPlanChangeRequest(reviewingRequest.id)}
-                    className="flex-1 py-2.5 rounded-xl bg-[#ef4444]/10 border border-[#ef4444]/30 text-[#ef4444] font-medium text-sm hover:bg-[#ef4444]/20 transition-colors"
-                  >
-                    Ablehnen
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleApprovePlanChangeRequest(reviewingRequest.id)}
-                    className="flex-1 py-2.5 rounded-xl bg-[#10b981] text-white font-semibold text-sm hover:bg-[#059669] transition-colors"
-                  >
-                    Bestätigen &amp; übernehmen
-                  </button>
-                </div>
-              </div>
-            </motion.div>
-          </motion.div>
+          <PlanChangeReviewModal
+            athlete={athlete}
+            request={reviewingRequest}
+            onApprove={() => handleApprovePlanChangeRequest(reviewingRequest.id)}
+            onReject={() => handleRejectPlanChangeRequest(reviewingRequest.id)}
+            onClose={() => setReviewingRequest(null)}
+          />
         )}
       </AnimatePresence>
 

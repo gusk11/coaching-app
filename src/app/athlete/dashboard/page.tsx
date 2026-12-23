@@ -1,15 +1,17 @@
 "use client";
 import { useEffect, useState, useMemo } from "react";
 import { useRouter } from "next/navigation";
-import { Athlete } from "@/types";
+import Link from "next/link";
+import dynamic from "next/dynamic";
+import { Athlete, DailyCheckIn } from "@/types";
 import { loadAuth, loadAthletes, addDailyCheckIn, loadVideoFeedbacks, markVideoFeedbackSeen } from "@/lib/store";
 import { DEFAULT_DAILY_CHECK_CONFIG } from "@/types";
 import { AppShell } from "@/components/layout/AppShell";
 import { StatCard } from "@/components/ui/StatCard";
 import { ProgressBar } from "@/components/ui/ProgressBar";
 import { LoadingScreen } from "@/components/ui/LoadingScreen";
-import { DailyCheckInForm } from "@/components/athlete/DailyCheckInForm";
-import { ProgressAnalytics } from "@/components/coach/ProgressAnalytics";
+import { DailyCheckInForm, lastKnownWeight } from "@/components/athlete/DailyCheckInForm";
+import { LoadError } from "@/components/athlete/LoadError";
 import {
   analyzeWeek, calculateDistanceToGoal, calculateGoalProgressPercent,
   getLastCheckIn, todayISO, getGoalLabel, getTrendIcon, getTrendColor,
@@ -23,28 +25,16 @@ import { motion } from "framer-motion";
 import { listContainer, listItem } from "@/lib/motion";
 import { ToolIntroVideo } from "@/components/athlete/ToolIntroVideo";
 
-function getWeekday(isoDate: string): string {
-  return new Date(isoDate + "T12:00:00").toLocaleDateString("de-DE", { weekday: "long" });
-}
-
-function yesterdayISO(): string {
-  const d = new Date();
-  d.setDate(d.getDate() - 1);
-  return d.toISOString().split("T")[0];
-}
-
-function minBackfillISO(): string {
-  const d = new Date();
-  d.setDate(d.getDate() - 90);
-  return d.toISOString().split("T")[0];
-}
+const ProgressAnalytics = dynamic(
+  () => import("@/components/coach/ProgressAnalytics").then((m) => m.ProgressAnalytics),
+  { ssr: false, loading: () => <div className="h-80 rounded-2xl bg-[#141d2e] border border-[#1e2d42] animate-pulse" /> }
+);
 
 export default function AthleteDashboard() {
   const router = useRouter();
   const [athlete, setAthlete] = useState<Athlete | null>(null);
+  const [loadError, setLoadError] = useState(false);
   const [showCheckIn, setShowCheckIn] = useState(false);
-  const [showBackfill, setShowBackfill] = useState(false);
-  const [backfillDate, setBackfillDate] = useState(yesterdayISO);
   const [unseenFeedbacks, setUnseenFeedbacks] = useState<VideoFeedback[]>([]);
 
   useEffect(() => {
@@ -54,8 +44,8 @@ export default function AthleteDashboard() {
       const found = athletes.find((a) => a.id === auth.athleteId);
       if (!found) { router.replace("/login"); return; }
       setAthlete(found);
-      loadVideoFeedbacks(auth.athleteId!).then((fbs) => setUnseenFeedbacks(fbs.filter((f) => !f.seenAt)));
-    });
+      loadVideoFeedbacks(auth.athleteId!).then((fbs) => setUnseenFeedbacks(fbs.filter((f) => !f.seenAt))).catch(() => {});
+    }).catch(() => setLoadError(true));
   }, [router]);
 
   const today = useMemo(() => todayISO(), []);
@@ -70,30 +60,19 @@ export default function AthleteDashboard() {
     () => (athlete?.weeklyAdjustments ?? []).filter((a) => a.weekStart === weekStart && a.visibleToAthlete),
     [athlete?.weeklyAdjustments, weekStart]
   );
-  const backfillExisting = useMemo(
-    () => athlete?.dailyCheckIns.find((c) => c.date === backfillDate),
-    [athlete?.dailyCheckIns, backfillDate]
-  );
-
   if (!athlete) {
     return (
       <AppShell role="athlete">
-        <LoadingScreen />
+        {loadError ? <LoadError /> : <LoadingScreen />}
       </AppShell>
     );
   }
 
 
-  async function handleCheckInSubmit(data: any) {
+  async function handleCheckInSubmit(data: Omit<DailyCheckIn, "id" | "athleteId">) {
     const updated = await addDailyCheckIn(athlete!.id, data);
     setAthlete(updated.find((a) => a.id === athlete!.id)!);
     setShowCheckIn(false);
-  }
-
-  async function handleBackfillSubmit(data: any) {
-    const updated = await addDailyCheckIn(athlete!.id, data);
-    setAthlete(updated.find((a) => a.id === athlete!.id)!);
-    setShowBackfill(false);
   }
 
   const hour = new Date().getHours();
@@ -192,62 +171,21 @@ export default function AthleteDashboard() {
                 athleteId={athlete.id}
                 existingToday={alreadyCheckedIn ? lastCI : undefined}
                 onSubmit={handleCheckInSubmit}
+                lastWeight={lastKnownWeight(athlete)}
                 checkConfig={{ ...DEFAULT_DAILY_CHECK_CONFIG, ...athlete.dailyCheckConfig }}
                 mealPlans={athlete.mealPlans ?? []}
               />
             </div>
           )}
 
-          {/* Nachtragen section */}
-          <div className="border-t border-[#1e2d42]">
-            <button
-              onClick={() => setShowBackfill(!showBackfill)}
-              className="w-full flex items-center justify-between px-5 py-3 hover:bg-[#192236] transition-colors"
-            >
-              <div className="flex items-center gap-2">
-                <CalendarPlus size={14} className="text-[#5a7090]" />
-                <span className="text-xs text-[#5a7090]">Früheren Tag nachtragen</span>
-              </div>
-              <span className="text-xs text-[#5a7090]">{showBackfill ? "−" : "+"}</span>
-            </button>
-
-            {showBackfill && (
-              <div className="px-5 pb-5 flex flex-col gap-4 border-t border-[#1e2d42]">
-                <div className="flex flex-col gap-2 pt-4">
-                  <label className="text-xs font-medium text-[#8fa3c0]">Datum wählen</label>
-                  <div className="flex items-center gap-3 flex-wrap">
-                    <input
-                      type="date"
-                      value={backfillDate}
-                      max={yesterdayISO()}
-                      min={minBackfillISO()}
-                      onChange={(e) => setBackfillDate(e.target.value)}
-                      className="bg-[#0f1624] border border-[#1e2d42] rounded-xl px-3 py-2.5 text-[#f0f4ff] text-sm focus:outline-none focus:border-[#3b82f6] transition-colors"
-                    />
-                    {backfillDate && (
-                      <span className="text-sm text-[#8fa3c0]">{getWeekday(backfillDate)}</span>
-                    )}
-                  </div>
-                  {backfillExisting && (
-                    <p className="text-xs text-[#60a5fa]">
-                      Für diesen Tag existiert bereits ein Eintrag — Daten sind vorausgefüllt.
-                    </p>
-                  )}
-                </div>
-                {backfillDate && (
-                  <DailyCheckInForm
-                    key={backfillDate}
-                    athleteId={athlete.id}
-                    existingToday={backfillExisting}
-                    date={backfillDate}
-                    onSubmit={handleBackfillSubmit}
-                    checkConfig={{ ...DEFAULT_DAILY_CHECK_CONFIG, ...athlete.dailyCheckConfig }}
-                    mealPlans={athlete.mealPlans ?? []}
-                  />
-                )}
-              </div>
-            )}
-          </div>
+          {/* Back-filling happens on the check-ins page */}
+          <Link
+            href="/athlete/checkins"
+            className="flex items-center gap-2 px-5 py-3 border-t border-[#1e2d42] text-xs text-[#5a7090] hover:bg-[#192236] transition-colors"
+          >
+            <CalendarPlus size={14} />
+            Früheren Tag unter Check-ins nachtragen
+          </Link>
         </div>
 
         {/* Visible note */}

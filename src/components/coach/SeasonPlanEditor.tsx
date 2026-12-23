@@ -5,11 +5,11 @@ import { saveSeasonPlan, deleteSeasonPlan } from "@/lib/store";
 import { showToast } from "@/components/ui/Toast";
 import { SeasonChart, SeasonChartRange } from "@/components/charts/SeasonChart";
 import {
-  DEFAULT_CORRIDOR_KG, DEFAULT_GREEN_PCT, DEFAULT_YELLOW_PCT,
-  activePhase, actualRate, ampelColor, createTemplate, daysBetween,
-  defaultStartWeight, forecastEndDate, formatDeviationPct, formatPct, formatRate, formatSignedKg,
+  DEFAULT_CORRIDOR_KG,
+  activePhase, actualRate, ampelColor, createTemplate,
+  defaultStartWeight, duplicatePhaseChained, finishedPlanLastPhase, movePhaseChained, removePhaseChained, forecastEndDate, formatDeviationPct, formatPct, formatRate, formatSignedKg,
   phaseStatus, phaseTypeColor, phaseTypeLabel, planWarnings, progress, ratePct,
-  recomputePhase, shiftPhasesAfter, todayISO, TemplateName, addDays, chainPhaseUpdate,
+  recomputePhase, todayISO, TemplateName, addDays, chainPhaseUpdate,
 } from "@/lib/seasonUtils";
 import { Plus, Trash2, Copy, ArrowUp, ArrowDown, AlertTriangle, Sparkles, X } from "lucide-react";
 
@@ -43,8 +43,6 @@ export function SeasonPlanEditor({ athlete, onSaved }: Props) {
   const [saving, setSaving] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [showTemplate, setShowTemplate] = useState(false);
-  const [shiftOpenPhaseId, setShiftOpenPhaseId] = useState<string | null>(null);
-  const [shiftDays, setShiftDays] = useState<number>(0);
   const [expandedPhaseId, setExpandedPhaseId] = useState<string | null>(null);
 
   // Only reset local state when the athlete identity changes (navigating to a
@@ -71,6 +69,7 @@ export function SeasonPlanEditor({ athlete, onSaved }: Props) {
   const entries = useMemo(() => athlete.dailyCheckIns ?? [], [athlete.dailyCheckIns]);
   const warnings = useMemo(() => plan ? planWarnings(plan) : [], [plan]);
   const current = useMemo(() => plan ? activePhase(plan) : undefined, [plan]);
+  const finished = useMemo(() => plan ? finishedPlanLastPhase(plan) : undefined, [plan]);
   const curStatus = useMemo(() => current ? phaseStatus(current, entries) : null, [current, entries]);
   const curForecast = useMemo(() => current ? forecastEndDate(current, entries) : null, [current, entries]);
   const curProgress = useMemo(() => current && plan ? progress(current, plan) : null, [current, plan]);
@@ -132,7 +131,7 @@ export function SeasonPlanEditor({ athlete, onSaved }: Props) {
   }
 
   function handleCreateFromTemplate(tpl: TemplateName) {
-    const sw = entries.length ? (defaultStartWeight(undefined, todayISO(), entries) || athlete.currentWeight) : athlete.currentWeight;
+    const sw = defaultStartWeight(undefined, todayISO(), entries, athlete.currentWeight);
     const next = createTemplate(tpl, todayISO(), sw, athlete.id);
     update(next);
     setShowTemplate(false);
@@ -143,7 +142,7 @@ export function SeasonPlanEditor({ athlete, onSaved }: Props) {
     const sorted = [...plan.phases].sort((a, b) => a.startDate.localeCompare(b.startDate));
     const last = sorted[sorted.length - 1];
     const startDate = last ? last.endDate : todayISO();
-    const sw = last ? last.targetWeight : defaultStartWeight(plan, startDate, entries);
+    const sw = last ? last.targetWeight : defaultStartWeight(plan, startDate, entries, athlete.currentWeight);
     const newPhase: SeasonPhase = recomputePhase({
       id: `ph-${Date.now()}`,
       name: "Neue Phase",
@@ -154,8 +153,6 @@ export function SeasonPlanEditor({ athlete, onSaved }: Props) {
       startWeight: sw,
       targetWeight: sw,
       targetRatePerWeek: 0,
-      toleranceGreenPct: DEFAULT_GREEN_PCT,
-      toleranceYellowPct: DEFAULT_YELLOW_PCT,
     });
     update({ ...plan, phases: [...plan.phases, newPhase], updatedAt: new Date().toISOString() });
     setExpandedPhaseId(newPhase.id);
@@ -166,64 +163,25 @@ export function SeasonPlanEditor({ athlete, onSaved }: Props) {
     update({ ...plan, phases: chainPhaseUpdate(plan.phases, id, patch), updatedAt: new Date().toISOString() });
   }
 
+  function setPhases(phases: SeasonPhase[]) {
+    if (!plan) return;
+    update({ ...plan, phases, updatedAt: new Date().toISOString() });
+  }
+
   function removePhase(id: string) {
     if (!plan) return;
     if (!confirm("Phase löschen?")) return;
-    update({ ...plan, phases: plan.phases.filter((p) => p.id !== id), updatedAt: new Date().toISOString() });
+    setPhases(removePhaseChained(plan.phases, id));
   }
 
   function duplicatePhase(id: string) {
     if (!plan) return;
-    const sorted = [...plan.phases].sort((a, b) => a.startDate.localeCompare(b.startDate));
-    const idx = sorted.findIndex((p) => p.id === id);
-    if (idx === -1) return;
-    const src = sorted[idx];
-    const dur = daysBetween(src.startDate, src.endDate);
-    const newStart = src.endDate;
-    const copy: SeasonPhase = {
-      ...src,
-      id: `ph-${Date.now()}`,
-      startDate: newStart,
-      endDate: addDays(newStart, dur),
-      startWeight: src.targetWeight,
-      targetWeight: src.targetWeight + (src.targetWeight - src.startWeight),
-    };
-    update({ ...plan, phases: [...plan.phases, recomputePhase(copy)], updatedAt: new Date().toISOString() });
+    setPhases(duplicatePhaseChained(plan.phases, id, `ph-${Date.now()}`));
   }
 
   function movePhase(id: string, dir: -1 | 1) {
     if (!plan) return;
-    const sorted = [...plan.phases].sort((a, b) => a.startDate.localeCompare(b.startDate));
-    const idx = sorted.findIndex((p) => p.id === id);
-    if (idx === -1) return;
-    const other = idx + dir;
-    if (other < 0 || other >= sorted.length) return;
-    // Swap start/end to keep order of durations but exchange positions
-    const a = sorted[idx], b = sorted[other];
-    const aDur = daysBetween(a.startDate, a.endDate);
-    const bDur = daysBetween(b.startDate, b.endDate);
-    if (dir === 1) {
-      const newA = { ...a, startDate: b.startDate, endDate: addDays(b.startDate, aDur) };
-      const newB = { ...b, startDate: newA.endDate, endDate: addDays(newA.endDate, bDur) };
-      sorted[idx] = recomputePhase(newA);
-      sorted[other] = recomputePhase(newB);
-    } else {
-      const newB = { ...b, startDate: a.startDate, endDate: addDays(a.startDate, bDur) };
-      const newA = { ...a, startDate: newB.endDate, endDate: addDays(newB.endDate, aDur) };
-      sorted[other] = recomputePhase(newB);
-      sorted[idx] = recomputePhase(newA);
-    }
-    update({ ...plan, phases: sorted, updatedAt: new Date().toISOString() });
-  }
-
-  function handleShift() {
-    if (!plan || !shiftOpenPhaseId || !shiftDays) {
-      setShiftOpenPhaseId(null);
-      return;
-    }
-    update(shiftPhasesAfter(plan, shiftOpenPhaseId, shiftDays));
-    setShiftOpenPhaseId(null);
-    setShiftDays(0);
+    setPhases(movePhaseChained(plan.phases, id, dir));
   }
 
   if (!plan) {
@@ -239,7 +197,7 @@ export function SeasonPlanEditor({ athlete, onSaved }: Props) {
           </button>
           <button
             onClick={() => {
-              const sw = defaultStartWeight(undefined, todayISO(), entries) || athlete.currentWeight;
+              const sw = defaultStartWeight(undefined, todayISO(), entries, athlete.currentWeight);
               const empty: SeasonPlan = {
                 id: `sp-${Date.now()}`,
                 athleteId: athlete.id,
@@ -380,22 +338,17 @@ export function SeasonPlanEditor({ athlete, onSaved }: Props) {
                     ({curForecast.diffDays > 0 ? "+" : ""}{curForecast.diffDays} Tage ggü. Plan)
                   </span>
                 )}
-                {curForecast.diffDays != null && curForecast.diffDays !== 0 && (
-                  <button
-                    onClick={() => {
-                      setShiftOpenPhaseId(current.id);
-                      setShiftDays(curForecast.diffDays ?? 0);
-                    }}
-                    className="ml-2 px-2 py-1 rounded-lg bg-[#0f1624] border border-[#1e2d42] hover:border-[#3b82f6] text-[#8fa3c0] hover:text-[#f0f4ff]"
-                  >
-                    Folgende Phasen verschieben
-                  </button>
-                )}
               </>
             ) : (
               <span className="text-[#5a7090]">–</span>
             )}
           </div>
+        </div>
+      )}
+
+      {finished && (
+        <div className="rounded-2xl bg-[#141d2e] border border-[#1e2d42] p-4 text-sm text-[#8fa3c0]">
+          Jahresplan abgeschlossen: letzte Phase „{finished.name}“ endete am {finished.endDate}.
         </div>
       )}
 
@@ -474,27 +427,14 @@ export function SeasonPlanEditor({ athlete, onSaved }: Props) {
               {expanded && (
                 <PhaseForm
                   phase={p}
+                  previous={arr[i - 1]}
                   onChange={(patch) => updatePhase(p.id, patch)}
-                  onShiftLater={() => {
-                    setShiftOpenPhaseId(p.id);
-                    setShiftDays(7);
-                  }}
                 />
               )}
             </div>
           );
         })}
       </div>
-
-      {/* Shift modal */}
-      {shiftOpenPhaseId && (
-        <ShiftModal
-          days={shiftDays}
-          onChange={setShiftDays}
-          onConfirm={handleShift}
-          onCancel={() => setShiftOpenPhaseId(null)}
-        />
-      )}
 
       {showTemplate && (
         <TemplateChooser onPick={handleCreateFromTemplate} onCancel={() => setShowTemplate(false)} />
@@ -554,10 +494,35 @@ function isSanePhaseDate(iso: string): boolean {
   return y >= 2000 && y <= 2100;
 }
 
-function PhaseForm({ phase, onChange, onShiftLater }: {
+/** Commits only complete, plausible dates so half-typed input never re-chains the plan. */
+function DateInput({ value, isValid, onCommit }: {
+  value: string;
+  isValid: (iso: string) => boolean;
+  onCommit: (iso: string) => void;
+}) {
+  const [draft, setDraft] = useState({ value, text: value });
+  if (draft.value !== value) setDraft({ value, text: value });
+  return (
+    <input
+      type="date"
+      min="2000-01-01"
+      max="2100-12-31"
+      value={draft.text}
+      onChange={(e) => {
+        const text = e.target.value;
+        setDraft({ value, text });
+        if (isSanePhaseDate(text) && isValid(text)) onCommit(text);
+      }}
+      onBlur={() => setDraft({ value, text: value })}
+      className="bg-[#0f1624] border border-[#1e2d42] rounded-lg px-3 py-2 text-sm text-[#f0f4ff] focus:outline-none focus:border-[#3b82f6]"
+    />
+  );
+}
+
+function PhaseForm({ phase, previous, onChange }: {
   phase: SeasonPhase;
+  previous?: SeasonPhase;
   onChange: (patch: Partial<SeasonPhase>) => void;
-  onShiftLater: () => void;
 }) {
   const isCorridor = phase.type === "maintenance" || phase.type === "peak";
   return (
@@ -581,38 +546,27 @@ function PhaseForm({ phase, onChange, onShiftLater }: {
           </select>
         </Field>
         <Field label="Startdatum">
-          <input
-            type="date"
-            min="2000-01-01"
-            max="2100-12-31"
+          <DateInput
             value={phase.startDate}
-            onChange={(e) => { if (isSanePhaseDate(e.target.value)) onChange({ startDate: e.target.value }); }}
-            className="bg-[#0f1624] border border-[#1e2d42] rounded-lg px-3 py-2 text-sm text-[#f0f4ff] focus:outline-none focus:border-[#3b82f6]"
+            isValid={(d) => (!previous || d > previous.startDate) && (phase.inputMode === "target_and_rate" || d < phase.endDate)}
+            onCommit={(startDate) => onChange({ startDate })}
           />
         </Field>
         <Field label="Enddatum">
-          <input
-            type="date"
-            min="2000-01-01"
-            max="2100-12-31"
+          <DateInput
             value={phase.endDate}
-            onChange={(e) => { if (isSanePhaseDate(e.target.value)) onChange({ endDate: e.target.value, inputMode: "target_and_date" }); }}
-            className="bg-[#0f1624] border border-[#1e2d42] rounded-lg px-3 py-2 text-sm text-[#f0f4ff] focus:outline-none focus:border-[#3b82f6]"
+            isValid={(d) => d > phase.startDate}
+            onCommit={(endDate) => onChange({ endDate, inputMode: "target_and_date" })}
           />
         </Field>
 
-        <Field label="Eingabemodus">
-          <div className="flex gap-1">
-            <ModeBtn active={phase.inputMode === "target_and_date"} onClick={() => onChange({ inputMode: "target_and_date" })}>Enddatum → Rate</ModeBtn>
-            <ModeBtn active={phase.inputMode === "target_and_rate"} onClick={() => onChange({ inputMode: "target_and_rate" })}>Rate → Enddatum</ModeBtn>
-          </div>
-        </Field>
-        <Field label="Startgewicht (kg)">
+        <Field label={`Startgewicht (kg)${previous ? " · aus Vorphase" : ""}`}>
           <input
             type="number" step="0.1"
             value={phase.startWeight}
+            disabled={!!previous}
             onChange={(e) => onChange({ startWeight: parseFloat(e.target.value) || 0 })}
-            className="bg-[#0f1624] border border-[#1e2d42] rounded-lg px-3 py-2 text-sm text-[#f0f4ff] focus:outline-none focus:border-[#3b82f6]"
+            className="bg-[#0f1624] border border-[#1e2d42] rounded-lg px-3 py-2 text-sm text-[#f0f4ff] focus:outline-none focus:border-[#3b82f6] disabled:opacity-60"
           />
         </Field>
         <Field label="Zielgewicht (kg)">
@@ -642,22 +596,6 @@ function PhaseForm({ phase, onChange, onShiftLater }: {
             />
           </Field>
         )}
-        <Field label="Toleranz grün (±%)">
-          <input
-            type="number" step="1"
-            value={phase.toleranceGreenPct ?? DEFAULT_GREEN_PCT}
-            onChange={(e) => onChange({ toleranceGreenPct: parseFloat(e.target.value) || 0 })}
-            className="bg-[#0f1624] border border-[#1e2d42] rounded-lg px-3 py-2 text-sm text-[#f0f4ff] focus:outline-none focus:border-[#3b82f6]"
-          />
-        </Field>
-        <Field label="Toleranz gelb (±%)">
-          <input
-            type="number" step="1"
-            value={phase.toleranceYellowPct ?? DEFAULT_YELLOW_PCT}
-            onChange={(e) => onChange({ toleranceYellowPct: parseFloat(e.target.value) || 0 })}
-            className="bg-[#0f1624] border border-[#1e2d42] rounded-lg px-3 py-2 text-sm text-[#f0f4ff] focus:outline-none focus:border-[#3b82f6]"
-          />
-        </Field>
       </div>
 
       <Field label="Coach-Notiz (nur Coach)">
@@ -676,15 +614,6 @@ function PhaseForm({ phase, onChange, onShiftLater }: {
           className="bg-[#0f1624] border border-[#1e2d42] rounded-lg px-3 py-2 text-sm text-[#f0f4ff] focus:outline-none focus:border-[#3b82f6] resize-none"
         />
       </Field>
-
-      <div className="flex justify-end">
-        <button
-          onClick={onShiftLater}
-          className="px-3 py-1.5 rounded-lg bg-[#0f1624] border border-[#1e2d42] hover:border-[#3b82f6] text-[#8fa3c0] hover:text-[#f0f4ff] text-xs font-medium"
-        >
-          Folgende Phasen verschieben…
-        </button>
-      </div>
     </div>
   );
 }
@@ -695,20 +624,6 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
       <span className="text-xs text-[#5a7090]">{label}</span>
       {children}
     </label>
-  );
-}
-
-function ModeBtn({ active, onClick, children }: { active: boolean; onClick: () => void; children: React.ReactNode }) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      className={`flex-1 px-2 py-2 text-xs rounded-lg transition-colors ${
-        active ? "bg-[#3b82f6] text-white" : "bg-[#0f1624] border border-[#1e2d42] text-[#8fa3c0] hover:text-[#f0f4ff]"
-      }`}
-    >
-      {children}
-    </button>
   );
 }
 
@@ -730,35 +645,6 @@ function TemplateChooser({ onPick, onCancel }: { onPick: (t: TemplateName) => vo
             <p className="text-xs text-[#8fa3c0] mt-0.5">{t.description}</p>
           </button>
         ))}
-      </div>
-    </div>
-  );
-}
-
-function ShiftModal({ days, onChange, onConfirm, onCancel }: {
-  days: number;
-  onChange: (d: number) => void;
-  onConfirm: () => void;
-  onCancel: () => void;
-}) {
-  return (
-    <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4" onClick={onCancel}>
-      <div className="bg-[#0f1624] border border-[#1e2d42] rounded-2xl p-5 max-w-sm w-full flex flex-col gap-3" onClick={(e) => e.stopPropagation()}>
-        <div className="flex items-center justify-between">
-          <p className="text-sm font-semibold text-[#f0f4ff]">Folgende Phasen verschieben</p>
-          <button onClick={onCancel} className="text-[#8fa3c0] hover:text-[#f0f4ff]"><X size={16} /></button>
-        </div>
-        <p className="text-xs text-[#8fa3c0]">Alle Phasen nach dieser werden um die angegebene Anzahl Tage verschoben.</p>
-        <input
-          type="number"
-          value={days}
-          onChange={(e) => onChange(parseInt(e.target.value, 10) || 0)}
-          className="bg-[#141d2e] border border-[#1e2d42] rounded-lg px-3 py-2 text-sm text-[#f0f4ff] focus:outline-none focus:border-[#3b82f6]"
-        />
-        <div className="flex justify-end gap-2">
-          <button onClick={onCancel} className="px-3 py-1.5 rounded-lg text-xs text-[#8fa3c0] hover:text-[#f0f4ff]">Abbrechen</button>
-          <button onClick={onConfirm} className="px-4 py-1.5 rounded-lg bg-[#3b82f6] hover:bg-[#2563eb] text-white text-xs font-medium">Verschieben</button>
-        </div>
       </div>
     </div>
   );

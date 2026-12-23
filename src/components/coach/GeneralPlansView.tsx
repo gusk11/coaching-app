@@ -1,9 +1,8 @@
 "use client";
 import { useRef, useState } from "react";
+import dynamic from "next/dynamic";
 import { Athlete, MealPlan, TrainingPlan, SupplementPlan } from "@/types";
-import { MealPlanEditor } from "@/components/coach/MealPlanEditor";
-import { TrainingEditor } from "@/components/coach/TrainingEditor";
-import { SupplementEditor } from "@/components/coach/SupplementEditor";
+import { LoadPlaceholder } from "@/components/coach/LoadStates";
 import { MealPlanView } from "@/components/athlete/MealPlanView";
 import { TrainingAccordion } from "@/components/athlete/TrainingAccordion";
 import { SupplementList } from "@/components/athlete/SupplementList";
@@ -11,6 +10,10 @@ import { showToast } from "@/components/ui/Toast";
 import { cn, resolveAthleteWeight } from "@/lib/utils";
 import { copyMealPlan, copyTrainingPlan, copySupplementPlan } from "@/lib/planClipboard";
 import { Upload, Loader2, Pencil, X, Check, Copy, ClipboardPaste, Trash2, Download, HelpCircle } from "lucide-react";
+
+const MealPlanEditor = dynamic(() => import("@/components/coach/MealPlanEditor").then((m) => m.MealPlanEditor), { loading: LoadPlaceholder });
+const TrainingEditor = dynamic(() => import("@/components/coach/TrainingEditor").then((m) => m.TrainingEditor), { loading: LoadPlaceholder });
+const SupplementEditor = dynamic(() => import("@/components/coach/SupplementEditor").then((m) => m.SupplementEditor), { loading: LoadPlaceholder });
 
 type PlanSubTab = "Ernährung" | "Training" | "Supplements";
 
@@ -143,11 +146,11 @@ function PlanUploadButton({
 
 interface Props {
   athlete: Athlete;
-  onSaveMealPlan: (plan: MealPlan) => Promise<void>;
+  onSaveMealPlan: (plan: MealPlan) => Promise<boolean | void>;
   onDeleteMealPlan: (planId: string) => Promise<void>;
-  onSaveTrainingPlan: (plan: TrainingPlan) => Promise<void>;
+  onSaveTrainingPlan: (plan: TrainingPlan) => Promise<boolean | void>;
   onDeleteTrainingPlan: (planId: string) => Promise<void>;
-  onSaveSupplementPlan: (plan: SupplementPlan) => Promise<void>;
+  onSaveSupplementPlan: (plan: SupplementPlan) => Promise<boolean | void>;
   onDeleteSupplementPlan: (planId: string) => Promise<void>;
   onToggleMealPlanActive: (planId: string) => Promise<void>;
   onToggleTrainingPlanActive: (planId: string) => Promise<void>;

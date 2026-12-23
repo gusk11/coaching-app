@@ -5,7 +5,7 @@ import {
   XAxis, YAxis, CartesianGrid, Tooltip, Legend, ReferenceArea, ReferenceLine,
 } from "recharts";
 import { DailyCheckIn, SeasonPlan } from "@/types";
-import { formatDateShort, normalizeNutritionStatus } from "@/lib/utils";
+import { formatDateShort, normalizeNutritionStatus, toLocalISODate } from "@/lib/utils";
 import {
   floorToStep,
   ceilToStep,
@@ -37,12 +37,12 @@ type MetricDef = {
 const METRICS: MetricDef[] = [
   {
     key: "weight", label: "Körpergewicht", type: "line", color: "#3b82f6", unit: " kg",
-    getValue: (ci) => ci.weight,
+    getValue: (ci) => ci.weight || null, // 0 = not entered
     yDomain: dynamicTightWeight,
   },
   {
     key: "sleepHours", label: "Schlafdauer", type: "line", color: "#a78bfa", unit: " h",
-    getValue: (ci) => ci.sleepHours ?? null,
+    getValue: (ci) => ci.sleepHours || null,
     yDomain: dynamicTightSleep,
   },
   {
@@ -57,7 +57,7 @@ const METRICS: MetricDef[] = [
   },
   {
     key: "steps", label: "Schritte", type: "line", color: "#60a5fa", unit: "",
-    getValue: (ci) => ci.steps ?? null,
+    getValue: (ci) => ci.steps || null,
     yDomain: (vals) => [0, Math.ceil(Math.max(...vals) * 1.1)],
   },
   {
@@ -204,12 +204,12 @@ export function ProgressAnalytics({ checkIns, seasonPlan, showPlanStatus = true,
     if (rangeMode === "months") {
       const cutoff = new Date();
       cutoff.setMonth(cutoff.getMonth() - monthCount);
-      const cutoffStr = cutoff.toISOString().split("T")[0];
+      const cutoffStr = toLocalISODate(cutoff);
       return sorted.filter((ci) => ci.date >= cutoffStr);
     }
     const cutoff = new Date();
     cutoff.setDate(cutoff.getDate() - Number(rangeMode));
-    const cutoffStr = cutoff.toISOString().split("T")[0];
+    const cutoffStr = toLocalISODate(cutoff);
     return sorted.filter((ci) => ci.date >= cutoffStr);
   }, [sorted, rangeMode, monthCount, currentPhase]);
 

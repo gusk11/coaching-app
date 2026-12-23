@@ -70,28 +70,28 @@ function exDiffs(a: Exercise, b: Exercise): boolean {
 
 // ── ExerciseRow ───────────────────────────────────────────────────────────────
 
+function ExerciseCell({ m, side, ex }: { m: Mark; side: "l" | "r"; ex: Exercise | undefined }) {
+  const bg = cellBg(m, side);
+  const txt = cellText(m, side);
+  if (!ex) return <div className={cn("rounded-lg p-2 min-h-[3rem]", bg)} />;
+  return (
+    <div className={cn("rounded-lg p-2 flex flex-col gap-0.5", bg)}>
+      <span className={cn("text-xs font-medium leading-tight", m !== "same" ? txt : "text-[#f0f4ff]")}>
+        {ex.name}
+      </span>
+      <span className={cn("text-[10px]", txt)}>{exSummary(ex)}</span>
+      {ex.note && <span className={cn("text-[10px] italic", txt)}>{ex.note}</span>}
+    </div>
+  );
+}
+
 function ExerciseRow({ cur, prop }: { cur: Exercise | undefined; prop: Exercise | undefined }) {
   const m = getMark(!!cur, !!prop, !!cur && !!prop && exDiffs(cur, prop));
 
-  function Cell({ side, ex }: { side: "l" | "r"; ex: Exercise | undefined }) {
-    const bg = cellBg(m, side);
-    const txt = cellText(m, side);
-    if (!ex) return <div className={cn("rounded-lg p-2 min-h-[3rem]", bg)} />;
-    return (
-      <div className={cn("rounded-lg p-2 flex flex-col gap-0.5", bg)}>
-        <span className={cn("text-xs font-medium leading-tight", m !== "same" ? txt : "text-[#f0f4ff]")}>
-          {ex.name}
-        </span>
-        <span className={cn("text-[10px]", txt)}>{exSummary(ex)}</span>
-        {ex.note && <span className={cn("text-[10px] italic", txt)}>{ex.note}</span>}
-      </div>
-    );
-  }
-
   return (
     <div className={cn("grid grid-cols-2 gap-1.5", rowBg(m))}>
-      <Cell side="l" ex={cur} />
-      <Cell side="r" ex={prop} />
+      <ExerciseCell m={m} side="l" ex={cur} />
+      <ExerciseCell m={m} side="r" ex={prop} />
     </div>
   );
 }
@@ -181,28 +181,28 @@ function TrainingDiff({ current, proposed }: { current: TrainingPlan | undefined
 
 // ── MealEntryRow ──────────────────────────────────────────────────────────────
 
+function MealEntryCell({ m, side, entry }: { m: Mark; side: "l" | "r"; entry: MealEntry | undefined }) {
+  const bg = cellBg(m, side);
+  const txt = cellText(m, side);
+  if (!entry) return <div className={cn("rounded-lg p-2 min-h-[2.25rem]", bg)} />;
+  return (
+    <div className={cn("rounded-lg px-2 py-1.5 flex items-center justify-between gap-2", bg)}>
+      <span className={cn("text-xs leading-tight", m !== "same" ? txt : "text-[#f0f4ff]")} style={{ wordBreak: "break-word" }}>
+        {entry.foodItem.name}
+      </span>
+      <span className={cn("text-xs font-medium shrink-0", txt)}>{entry.amountG} g</span>
+    </div>
+  );
+}
+
 function MealEntryRow({ cur, prop }: { cur: MealEntry | undefined; prop: MealEntry | undefined }) {
   const diff = !!cur && !!prop && (cur.foodItemId !== prop.foodItemId || cur.amountG !== prop.amountG);
   const m = getMark(!!cur, !!prop, diff);
 
-  function Cell({ side, entry }: { side: "l" | "r"; entry: MealEntry | undefined }) {
-    const bg = cellBg(m, side);
-    const txt = cellText(m, side);
-    if (!entry) return <div className={cn("rounded-lg p-2 min-h-[2.25rem]", bg)} />;
-    return (
-      <div className={cn("rounded-lg px-2 py-1.5 flex items-center justify-between gap-2", bg)}>
-        <span className={cn("text-xs leading-tight", m !== "same" ? txt : "text-[#f0f4ff]")} style={{ wordBreak: "break-word" }}>
-          {entry.foodItem.name}
-        </span>
-        <span className={cn("text-xs font-medium shrink-0", txt)}>{entry.amountG} g</span>
-      </div>
-    );
-  }
-
   return (
     <div className={cn("grid grid-cols-2 gap-1.5", rowBg(m))}>
-      <Cell side="l" entry={cur} />
-      <Cell side="r" entry={prop} />
+      <MealEntryCell m={m} side="l" entry={cur} />
+      <MealEntryCell m={m} side="r" entry={prop} />
     </div>
   );
 }
@@ -290,8 +290,9 @@ export function PlanChangeReviewModal({ athlete, request, onApprove, onReject, o
   const isTraining = request.planType === "training";
   const proposed = request.proposedPlan;
 
+  // Several plans can be active: compare with the one the proposal is based on.
   const currentPlan = isTraining
-    ? athlete.trainingPlan
+    ? (athlete.trainingPlans ?? []).find((p) => p.id === (proposed as TrainingPlan).id) ?? athlete.trainingPlan
     : (athlete.mealPlans ?? []).find((p) => p.id === (proposed as MealPlan).id);
 
   async function handleApprove() {
